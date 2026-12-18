@@ -45,9 +45,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .. import __version__
-from ..core import database, enrich, extractor, output, parser, userlists
+from ..core import classify, database, enrich, extractor, output, parser, userlists
 from ..core import defang as defang_mod
 from ..core import llm as llm_mod
+from ..core import score as score_mod
 from . import _synthesis, eventbus
 
 API_VERSION = __version__  # single source: ioc_tool/__init__.py
@@ -575,6 +576,15 @@ def _to_ui_shape(result: dict[str, Any], prev_score: int | None) -> dict[str, An
         "degraded": bool(result.get("degraded")),
         "unavailable": result.get("unavailable") or {},
     }
+    # Derived from the module set, so a result rebuilt from the cache (which
+    # carries neither field) reads the same as a fresh one.
+    opinions = result.get("opinions")
+    if not isinstance(opinions, int) or isinstance(opinions, bool):
+        opinions = score_mod.count_opinions(modules_raw)
+    shaped["opinions"] = opinions
+    shaped["tier"] = score_mod.result_tier({**result, "opinions": opinions}).upper()
+    kinds = result.get("classes")
+    shaped["classes"] = kinds if isinstance(kinds, list) else classify.classify(ioc_type, modules_raw)
     # Look up the case_name attached to this IOC (if any). The CaseChip
     # + Cases tab consume this. Skip when the IOC isn't in the DB yet —
     # /show / /api/ui/enrich both write the iocs row before calling
@@ -720,12 +730,14 @@ def _build_modules_from_cache(ioc_id: int) -> tuple[dict[str, Any], list[tuple[s
             host_modules, host_scores = _build_modules_from_cache(host_id)
             if host_modules:
                 host_score = _cached_final(host_modules, host_scores)
+                host_opinions = score_mod.count_opinions(host_modules)
                 modules["Host"] = {
                     "score": host_score,
                     "data": {
                         "host": host,
                         "type": parser.detect_type(host),
-                        "tier": output._risk_tier(host_score),
+                        "tier": score_mod.risk_tier(host_score, host_opinions),
+                        "opinions": host_opinions,
                         "allowlisted": False,
                         "degraded": bool(database.get_last_unavailable(host_id)),
                     },
@@ -740,8 +752,6 @@ def _cached_final(modules: dict[str, Any], scores: list[tuple[str, int]]) -> int
     corroboration bonus together with the URL's own sources, exactly as in
     ``core.enrich._with_url_host``.
     """
-    from ..core import score as score_mod
-
     final = score_mod.calculate_final_risk(scores)
     host = modules.get("Host")
     if isinstance(host, dict):
@@ -1721,7 +1731,8 @@ def ui_export_case(case: str) -> dict[str, Any]:
         ioc_id = database.get_ioc_id(m["value"])
         score_val = m.get("last_score")
         verdict = database.get_verdict(ioc_id) if ioc_id else None
-        tier = output._risk_tier(score_val) if score_val is not None else "—"
+        tier = (score_mod.risk_tier(score_val, database.get_last_opinions(ioc_id))
+                if score_val is not None else "—")
         shown = defang_mod.defang(m["value"])
         lines.append(
             f"| `{shown}` | {m.get('type', '')} | {score_val if score_val is not None else '—'} | {tier} | "
@@ -1833,7 +1844,7 @@ async def ui_watch_check() -> dict[str, Any]:
         if delta is not None and abs(delta) >= int(row["threshold"]):
             alerts.append({
                 "ioc": row["value"], "type": row["type"], "previous": int(previous), "score": new,
-                "delta": delta, "threshold": int(row["threshold"]), "tier": output._risk_tier(new),
+                "delta": delta, "threshold": int(row["threshold"]), "tier": score_mod.result_tier(result),
             })
     return {"watched": len(rows), "checked": checked, "alerts": alerts, "degraded": degraded}
 

@@ -174,7 +174,8 @@ def search(
                 "ioc": r["value"],
                 "type": r["type"],
                 "score": int(last_score) if last_score is not None else None,
-                "tier": score.risk_tier(last_score) if last_score is not None else None,
+                "tier": (score.risk_tier(last_score, database.get_last_opinions(r["id"]))
+                         if last_score is not None else None),
                 "verdict": r["verdict"],
                 "case": r["case_name"],
                 "watched": bool(r["watched"]),

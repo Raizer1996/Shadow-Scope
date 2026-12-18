@@ -5,6 +5,30 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Unknown tier.** A score below 20 used to read "Safe" even when no
+  reputation source had a record of the indicator: an unregistered
+  look-alike domain, a hash nobody has seen, or a run where every source
+  was rate-limited. It now reads **Unknown**. Results carry `opinions`
+  (how many reputation sources have a record) and `risk_tier`; the count
+  is stored so search, reports, `show_cached` and the timeline agree.
+  Scores do not change, and tiers from 20 up are untouched. The CLI and
+  Markdown export add "not the same as safe"; the dashboard draws it grey
+  and can filter on it.
+- **Class labels** (`classes` on every result): what the indicator is, kept
+  apart from how bad it is. Tor exit, VPN, proxy, privacy relay, public
+  DNS resolver, internet scanner, common business service, CDN edge, cloud
+  hosting, popular site, whitelisted. Each carries the evidence behind it.
+  Never changes a score. Shown as dashboard chips, a `Class:` line in the
+  CLI and Markdown, plain labels in compact MCP output.
+
+### Fixed
+
+- **Dashboard "CDN-fronted" chip** fired on any indicator whose raw
+  payloads contained a provider's name anywhere, including a Tor exit
+  whose pulses mentioned a CDN. It is now driven by the class labels.
+
 ### Changed
 
 - **OTX: pulses are a soft vote, not attribution.** A pulse can be written

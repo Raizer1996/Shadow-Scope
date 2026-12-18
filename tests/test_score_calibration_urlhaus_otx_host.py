@@ -224,7 +224,7 @@ def test_url_takes_its_hosts_score_when_that_is_higher(db, monkeypatch):
     assert result["modules"]["Host"] == {
         "score": 95,
         "data": {"host": "login.evil.example", "type": "domain", "tier": "Critical",
-                 "allowlisted": False, "degraded": False},
+                 "opinions": 1, "allowlisted": False, "degraded": False},
     }
     assert "Feodo" not in result["modules"]            # host sources are not copied in
     assert "_score_ok" not in result

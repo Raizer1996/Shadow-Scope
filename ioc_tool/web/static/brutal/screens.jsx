@@ -101,7 +101,7 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
   const exportCsv = (rows) => {
     const esc = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
     const lines = [["ioc", "type", "score", "tier", "flagged", "sources", "degraded", "enriched_at"].join(",")];
-    rows.forEach(r => lines.push([r.ioc, r.type, r.final_score, window.RISK_TIER(r.final_score).tier,
+    rows.forEach(r => lines.push([r.ioc, r.type, r.final_score, window.RECORD_TIER(r).tier,
       r.agreement.sources_flagged, r.agreement.sources_total, r.degraded ? "yes" : "no", r.enriched_at].map(esc).join(",")));
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv" }));
@@ -115,7 +115,7 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
 
   const sorted = useMemo(() => {
     let r = [...results];
-    if (filterTier !== "all") r = r.filter(x => window.RISK_TIER(x.final_score).tier === filterTier);
+    if (filterTier !== "all") r = r.filter(x => window.RECORD_TIER(x).tier === filterTier);
     if (filterType !== "all") r = r.filter(x => x.type === filterType);
     if (q.trim()) r = r.filter(x => x.ioc.toLowerCase().includes(q.toLowerCase()));
     if (sortKey === "score") r.sort((a, b) => b.final_score - a.final_score);
@@ -124,7 +124,7 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
     return r;
   }, [results, sortKey, filterTier, filterType, q]);
 
-  const tiers = ["all", "CRITICAL", "HIGH", "MEDIUM", "LOW", "SAFE"];
+  const tiers = ["all", "CRITICAL", "HIGH", "MEDIUM", "LOW", "SAFE", "UNKNOWN"];
   const types = ["all", "domain", "ip", "url", "sha256", "cve", "asn", "email"];
 
   return (
@@ -266,7 +266,7 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
         </thead>
         <tbody>
           {sorted.map(r => {
-            const s = sevOf(r.final_score);
+            const s = sevOfRecord(r);
             const heur = r.modules.Heuristics?.data || {};
             const heurChips = [];
             if (heur.nrd?.age_days < 30) heurChips.push("NRD");
@@ -961,7 +961,7 @@ function CasesView({ results, fmt, setActiveIocId, setTab }) {
           <tbody>
             {openMembers.map(({ value, record }) => {
               if (record) {
-                const s = sevOf(record.final_score);
+                const s = sevOfRecord(record);
                 return (
                   <tr key={value} className="batch-row" onClick={() => { setActiveIocId(record.id); setTab("enrich"); }}>
                     <td className="bt-score" style={{color: s.fg, borderLeft: `3px solid ${s.fg}`}}>{record.final_score}</td>
@@ -1109,7 +1109,7 @@ function DiffView({ results, diffPair, setDiffPair, fmt }) {
 }
 
 function DiffHead({ r, fmt, side }) {
-  const s = sevOf(r.final_score);
+  const s = sevOfRecord(r);
   return (
     <div className="diff-head" style={{borderColor: s.fg + "44"}}>
       <div className="dh-tag">{side}</div>

@@ -70,7 +70,7 @@ from ..modules import (
 from ..modules import (
     asn as asn_mod,
 )
-from . import allowlist, database, heuristics, http, parser, score, urlinfo, userlists
+from . import allowlist, classify, database, heuristics, http, parser, score, urlinfo, userlists
 
 # Per-call ``--no-cache`` toggle — propagates from enrich_ioc{,_async}
 # into _run_source via a ContextVar so we don't have to thread the flag
@@ -576,6 +576,24 @@ async def enrich_ioc_async(
 _CONTEXT_MODULES = frozenset({"Shodan", "IPinfo", "Censys", "rDNS", "PDNS", "ASN", "crt.sh", "Allowlist"})
 
 
+def _stamp_derived(result: dict, ioc_id: int) -> dict:
+    """Set the fields derived from the final module set, in place.
+
+    ``opinions`` (reputation sources with a record), ``risk_tier`` (which
+    reads Unknown when nobody has one) and ``classes`` (what the indicator
+    is: Tor exit, scanner, CDN ...). Called again whenever modules are
+    folded in afterwards, so the fields always describe what is returned.
+    """
+    modules = result.get('modules') or {}
+    opinions = score.count_opinions(modules)
+    result['opinions'] = opinions
+    result['risk_tier'] = score.risk_tier(result.get('final_score'), opinions)
+    result['classes'] = classify.classify(result.get('type'), modules)
+    with contextlib.suppress(Exception):
+        database.set_last_opinions(ioc_id, opinions)
+    return result
+
+
 def _url_host_floor_enabled() -> bool:
     """``URL_HOST_FLOOR=0`` turns the host lookup for URLs off (default on)."""
     return os.getenv("URL_HOST_FLOOR", "1").strip().lower() not in {"0", "false", "no", "off"}
@@ -634,7 +652,8 @@ async def _with_url_host(result: dict, ioc_id: int) -> dict:
         'data': {
             'host': host,
             'type': host_type,
-            'tier': score.risk_tier(host_score),
+            'tier': score.result_tier(host_result),
+            'opinions': int(host_result.get('opinions') or 0),
             'allowlisted': bool(host_result.get('allowlisted')),
             'degraded': bool(host_result.get('degraded')),
         },
@@ -646,14 +665,14 @@ async def _with_url_host(result: dict, ioc_id: int) -> dict:
             database.update_last_score(ioc_id, final_score, score.SCORE_VERSION)
     with contextlib.suppress(Exception):
         database.set_last_unavailable(ioc_id, unavailable)
-    return {
+    return _stamp_derived({
         **result,
         'modules': modules,
         'final_score': final_score,
         'via_host': host,
         'degraded': bool(unavailable),
         'unavailable': unavailable,
-    }
+    }, ioc_id)
 
 
 async def _with_email_domain(result: dict, ioc_id: int) -> dict:
@@ -687,14 +706,14 @@ async def _with_email_domain(result: dict, ioc_id: int) -> dict:
             database.update_last_score(ioc_id, final_score, score.SCORE_VERSION)
     with contextlib.suppress(Exception):
         database.set_last_unavailable(ioc_id, unavailable)
-    return {
+    return _stamp_derived({
         **result,
         'modules': modules,
         'final_score': final_score,
         'via_domain': domain,
         'degraded': bool(unavailable),
         'unavailable': unavailable,
-    }
+    }, ioc_id)
 
 
 async def _enrich_ioc_inner(value: str, ioc_type: str) -> dict:
@@ -1139,7 +1158,7 @@ def _finalize_enrich(
     }
     if defer_score:
         shaped['_score_ok'] = not opinion_missing
-    return shaped
+    return _stamp_derived(shaped, ioc_id)
 
 
 async def enrich_ioc_stream(

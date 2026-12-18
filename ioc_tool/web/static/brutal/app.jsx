@@ -3,6 +3,7 @@
 const { useState, useEffect, useMemo, useRef, useCallback } = React;
 
 const SEVERITY = {
+  UNKNOWN:  { fg: "#9ca3af", glow: "#9ca3af44", bg: "#0a0a0a", label: "UNKNOWN" },
   SAFE:     { fg: "#4ade80", glow: "#4ade8044", bg: "#0a0a0a", label: "SAFE" },
   LOW:      { fg: "#60a5fa", glow: "#60a5fa44", bg: "#0a0a0a", label: "LOW" },
   MEDIUM:   { fg: "#fbbf24", glow: "#fbbf2444", bg: "#0a0a0a", label: "MEDIUM" },
@@ -12,6 +13,11 @@ const SEVERITY = {
 
 function sevOf(score) {
   return SEVERITY[window.RISK_TIER(score).tier];
+}
+
+// Severity of a whole record: UNKNOWN when nobody has a record of it.
+function sevOfRecord(r, score) {
+  return SEVERITY[window.RECORD_TIER(r, score).tier];
 }
 
 // ─────────── App root ───────────

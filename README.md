@@ -43,7 +43,8 @@
 
 - **Smart Risk Scoring**
   - Composite risk score (0–100)
-  - Color-coded tiers: **Safe**, **Low**, **Medium**, **High**, **Critical**
+  - Color-coded tiers: **Safe**, **Low**, **Medium**, **High**, **Critical**, and **Unknown** when no reputation source has a record of the indicator (not the same as safe)
+  - Class labels kept apart from the score: Tor exit, VPN, internet scanner, public DNS resolver, CDN edge, cloud hosting, each with its evidence
   - Automatic flagging of VPNs, proxies, and Tor exit nodes
   - 24 h SQLite cache — no wasted API quota on repeat queries
 

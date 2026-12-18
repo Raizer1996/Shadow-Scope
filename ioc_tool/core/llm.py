@@ -188,7 +188,7 @@ def _build_prompt(result: dict[str, Any]) -> str:
     ioc = result.get("ioc") or "<unknown>"
     ioc_type = result.get("type") or "unknown"
     final_score = result.get("final_score", 0)
-    tier = _tier_for_score(final_score)
+    tier = _score_mod.result_tier(result)
 
     modules = result.get("modules") or {}
     source_lines: list[str] = []

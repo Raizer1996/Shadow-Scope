@@ -116,7 +116,7 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
 
   // Compute the (possibly adjusted) composite score
   const adjustedScore = disabledSources.size > 0 ? window.recomputeComposite(ioc, disabledSources) : ioc.final_score;
-  const sev = sevOf(adjustedScore);
+  const sev = sevOfRecord(ioc, adjustedScore);
   const symbolicFlags = window.IOC_FLAGS(ioc);
   const hasGeo = !!(ioc.geo && (ioc.geo.lat != null || ioc.geo.country));
 
@@ -152,7 +152,7 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
       <div className="recent-strip">
         <span className="recent-label">recent <span className="recent-count">{results.length}</span></span>
         {results.slice(0, 8).map(r => {
-          const s = sevOf(r.final_score);
+          const s = sevOfRecord(r);
           return (
             <button key={r.id} className={`recent-pill ${r.id === ioc.id ? "on" : ""}`} onClick={() => setActiveIocId(r.id)}>
               <span className="recent-score" style={{ color: s.fg }}>{r.final_score}</span>
@@ -201,7 +201,7 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
                   <span className="score-tick" style={{ left: "80%" }} />
                 </div>
                 <div className="score-tier-banner" style={{ background: sev.fg, color: "var(--bg)" }}>
-                  <span className="stb-glyph">{sev.label === "CRITICAL" ? "[!!!]" : sev.label === "HIGH" ? "[!!]" : sev.label === "MEDIUM" ? "[!]" : sev.label === "LOW" ? "[·]" : "[ok]"}</span>
+                  <span className="stb-glyph">{sev.label === "CRITICAL" ? "[!!!]" : sev.label === "HIGH" ? "[!!]" : sev.label === "MEDIUM" ? "[!]" : sev.label === "LOW" ? "[·]" : sev.label === "UNKNOWN" ? "[?]" : "[ok]"}</span>
                   <span className="stb-label glitch" data-text={sev.label}>{sev.label}</span>
                 </div>
                 {disabledSources.size > 0 && (

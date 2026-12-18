@@ -56,7 +56,8 @@ def _ioc_facts(ioc_id: int, value: str, ioc_type: str) -> dict[str, Any]:
         "ioc": value,
         "type": ioc_type,
         "score": int(last_score) if last_score is not None else None,
-        "tier": score.risk_tier(last_score) if last_score is not None else None,
+        "tier": (score.risk_tier(last_score, database.get_last_opinions(ioc_id))
+                 if last_score is not None else None),
         "first_seen": str(row["first_seen"] or "")[:16] if row else "",
         "last_seen": str(row["last_seen"] or "")[:16] if row else "",
         "verdict": database.get_verdict(ioc_id),

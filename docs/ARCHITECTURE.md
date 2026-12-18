@@ -81,7 +81,8 @@ Per-source failures are **tri-state** (Nov 2026). A module still returns `None` 
 | `ioc_tool/core/enrich.py` | Orchestrate per-source enrichment + cache lookups |
 | `ioc_tool/core/database.py` | SQLite wrapper (IOCs + enrichments tables) |
 | `ioc_tool/core/paths.py` | Resolves the `.env` file + `data/` dir: package dir in a checkout / Docker, per-user dir when installed from a wheel, `SHADOWSCOPE_HOME` overrides |
-| `ioc_tool/core/score.py` | Per-source scoring + composite risk avg |
+| `ioc_tool/core/score.py` | Per-source scoring, composite, tiers (`risk_tier`, `result_tier`, `count_opinions`) |
+| `ioc_tool/core/classify.py` | Class labels (`tor_exit`, `scanner`, `cdn`, `public_resolver` ...) from fetched module data; never scores, no I/O |
 | `ioc_tool/core/output.py` | JSON/CSV serializers for results |
 | `ioc_tool/core/llm.py` | LLM-generated natural-language verdict via local Ollama (optional, `--summary` / `?summary=true`) |
 | `ioc_tool/modules/vt.py` | VirusTotal v3 API client |
@@ -176,11 +177,28 @@ Tiers:
 
 | Range | Label    |
 |-------|----------|
-| 0–19  | Safe     |
+| 0–19  | Safe, or **Unknown** when no reputation source has a record |
 | 20–39 | Low      |
 | 40–59 | Medium   |
 | 60–79 | High     |
 | 80–100| Critical |
+
+**Unknown is not Safe.** A source that has never seen an indicator answers "no hit" and is left out of `modules`, so a module's presence means "this source has a record", whatever its score. `score.count_opinions(modules)` counts those records, leaving out modules that only *describe* the indicator (`score.DESCRIPTIVE_MODULES`: `URL`, `Email`, `Heuristics`, `WHOIS`, `Allowlist` and the context-only sources); a URL's `Host` counts when the host itself has one. With zero opinions a score below 20 reads **Unknown**: an unregistered look-alike, a hash nobody has seen, or a run where every reputation source was unavailable. Evidence from the indicator's own structure still raises the tier, so 20 and above is unchanged. An allowlisted indicator was deliberately not looked up and reads Safe. Results carry `opinions` and `risk_tier`; the count is stored as `iocs.last_opinions` so cached views (search, reports, `show_cached`, the timeline's newest point) say the same. `risk_tier(score)` without a count keeps the plain mapping. One tier function for every surface: `score.risk_tier(score, opinions)` / `score.result_tier(result)`, mirrored by `window.RECORD_TIER` in the dashboard.
+
+### Class labels: what it is, apart from how bad
+
+`core/classify.py::classify(ioc_type, modules)` reads the fetched module data and returns `classes`: `[{key, label, evidence}]`. It never changes a score and does no I/O.
+
+| Key | Said by |
+|---|---|
+| `tor_exit`, `vpn`, `proxy`, `relay` | consensus of provider flags (`web/_synthesis.py::synth_anon`), Shodan tags, a `tor-exit` reverse-DNS name |
+| `public_resolver` | reverse DNS equal to a well-known resolver name (matched whole) |
+| `scanner` | GreyNoise `noise`, reverse DNS under a research scanner's domain, Shodan tag |
+| `common_service` | GreyNoise RIOT |
+| `cdn`, `cloud` | the announcing organisation's name (IPinfo / Shodan / AbstractAPI / Censys), Shodan tags. First rule wins, so "Akamai Connected Cloud" is hosting, not the CDN |
+| `popular_site`, `whitelisted` | OTX `validation` (domains, URLs, e-mail) |
+
+Shown as chips in the dashboard, a `Class:` line in the CLI detail view and Markdown export, plain labels in compact MCP output (with evidence under `verbose`), and in the STIX description. The dashboard's old "CDN-fronted" chip searched every raw payload for a provider name and fired on a Tor exit whose pulses mentioned a CDN; it is replaced by these labels.
 
 ## Caching
 

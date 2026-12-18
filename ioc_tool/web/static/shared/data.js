@@ -12,7 +12,7 @@
 //
 // What remains here is pure rendering helpers that operate on
 // whatever record they get: IOC_FLAGS, HEUR_EXPLAIN, MITRE_MAP,
-// PIVOT_KINDS, RISK_TIER, defangText.
+// PIVOT_KINDS, RISK_TIER, RECORD_TIER, defangText.
 
 window.SOURCES = [
   { id: "VirusTotal",     status: "ok",         latency_ms: 412, ioc_types: ["ip","domain","url","sha256"], key: "present" },
@@ -94,10 +94,26 @@ window.IOC_FLAGS = (ioc) => {
   if (ioc.modules.Heuristics?.data?.nrd?.age_days != null && ioc.modules.Heuristics.data.nrd.age_days < 30) {
     out.push({ k: "NRD", glyph: "◷", label: "NRD < 30d", color: "#fb923c", title: window.HEUR_EXPLAIN.NRD });
   }
-  // Cloud hosting
-  if (/cloudflare|aws|gcp|azure|akamai/i.test(JSON.stringify(ioc.modules))) {
-    out.push({ k: "CDN", glyph: "▤", label: "CDN-fronted", color: "#60a5fa", title: "Hosted behind a CDN/cloud provider. Take-down may require provider abuse contact." });
-  }
+  // What the indicator is, from the backend's class labels (core/classify.py):
+  // named evidence per label, instead of a word search over the raw payloads
+  // (which called a Tor exit "CDN-fronted" because a pulse mentioned a CDN).
+  // Anonymisers (Tor / VPN / proxy) are already drawn above from the anon block.
+  const CLASS_CHIPS = {
+    public_resolver: { k: "DNS",   glyph: "◎", color: "#34d399", hint: "Shared by a very large number of users: reports against it say little about one of them." },
+    scanner:         { k: "SCAN",  glyph: "⌖", color: "#fbbf24", hint: "Scans the whole internet: seeing it in logs is not a targeted event." },
+    common_service:  { k: "SVC",   glyph: "▣", color: "#34d399", hint: "Infrastructure of a common business service." },
+    cdn:             { k: "CDN",   glyph: "▤", color: "#60a5fa", hint: "Shared CDN edge: many unrelated sites behind it. Take-down goes through the provider's abuse contact." },
+    cloud:           { k: "CLOUD", glyph: "☁", color: "#60a5fa", hint: "Rented cloud hosting. Take-down goes through the provider's abuse contact." },
+    honeypot:        { k: "HPOT",  glyph: "◍", color: "#fbbf24", hint: "Reported as a honeypot." },
+    relay:           { k: "RELAY", glyph: "⇄", color: "#f59e0b", hint: "Privacy relay: the real client is hidden behind it." },
+    popular_site:    { k: "TOP",   glyph: "▲", color: "#34d399", hint: "On a list of the most visited sites." },
+    whitelisted:     { k: "WL",    glyph: "✓", color: "#34d399", hint: "Whitelisted by the source named." }
+  };
+  (Array.isArray(ioc.classes) ? ioc.classes : []).forEach(c => {
+    const chip = c && CLASS_CHIPS[c.key];
+    if (!chip) return;
+    out.push({ k: chip.k, glyph: chip.glyph, label: c.label, color: chip.color, title: `${chip.hint} Evidence: ${c.evidence || "n/a"}` });
+  });
   return out;
 };
 
@@ -163,6 +179,17 @@ window.RISK_TIER = (s) => {
   if (s >= 40) return { tier: "MEDIUM",   short: "MED",  idx: 2 };
   if (s >= 20) return { tier: "LOW",      short: "LOW",  idx: 1 };
   return        { tier: "SAFE",     short: "SAFE", idx: 0 };
+};
+
+// Tier of a whole record. The backend (core/score.py result_tier) says
+// UNKNOWN when no reputation source has a record of the indicator; a bare
+// score cannot tell that apart from SAFE. `score` overrides the record's own
+// (the Enrich view recomputes it when sources are switched off).
+window.RECORD_TIER = (r, score) => {
+  const s = score != null ? score : (r ? r.final_score : 0);
+  const base = window.RISK_TIER(s);
+  if (r && r.tier === "UNKNOWN" && base.tier === "SAFE") return { tier: "UNKNOWN", short: "UNK", idx: 0 };
+  return base;
 };
 
 // Defang helpers — replaces . with [.] and :// with [://] in URLs/domains/IPs.

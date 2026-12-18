@@ -115,9 +115,13 @@ def _compact_modules(modules: dict[str, Any]) -> dict[str, Any]:
 def _shape(result: dict[str, Any], *, defang_output: bool, verbose: bool = False) -> dict[str, Any]:
     """Add the tier label, compact the modules unless ``verbose``, optionally defang ``ioc``."""
     out = dict(result)
-    out["risk_tier"] = score.risk_tier(out.get("final_score"))
+    out["risk_tier"] = score.result_tier(out)  # before compaction: it reads module data
     if not verbose:
         out["modules"] = _compact_modules(out.get("modules") or {})
+        # What the indicator is, as plain labels; the evidence is in verbose.
+        out["classes"] = [
+            str(c["label"]) for c in out.get("classes") or [] if isinstance(c, dict) and c.get("label")
+        ]
     if defang_output and isinstance(out.get("ioc"), str):
         out["ioc"] = defang.defang(out["ioc"])
     return out
@@ -239,12 +243,14 @@ def show_cached(ioc: str) -> dict[str, Any]:
     finally:
         conn.close()
     last_score = row["last_score"] if row else None
+    opinions = database.get_last_opinions(ioc_id)
     return {
         "ioc": value,
         "type": ioc_type,
         "cached": True,
         "final_score": last_score,
-        "risk_tier": score.risk_tier(last_score),
+        "risk_tier": score.risk_tier(last_score, opinions),
+        "opinions": opinions,
         "first_seen": row["first_seen"] if row else None,
         "last_seen": row["last_seen"] if row else None,
         "sources": {r["source"]: {"score": r["score"], "fetched_at": r["ts"]} for r in sources},

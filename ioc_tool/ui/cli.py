@@ -97,6 +97,7 @@ def check_config(quiet: bool = False) -> None:
 # One colour per tier — tiers come from core.score.risk_tier so the CLI
 # never disagrees with --json / the dashboard about what a score means.
 _TIER_COLORS = {
+    "Unknown": "grey62",
     "Safe": "green",
     "Low": "blue",
     "Medium": "orange1",
@@ -157,8 +158,8 @@ def print_single_result(result: dict[str, Any], should_defang: bool = False) -> 
     ioc_value = _display_ioc(result['ioc'], should_defang)
     ioc_type = result['type']
     final_score = result['final_score']
-    color = get_score_color(final_score)
-    risk_level = score_mod.risk_tier(final_score)
+    risk_level = score_mod.result_tier(result)
+    color = _TIER_COLORS[risk_level]
 
     console.print(
         Panel(
@@ -343,6 +344,13 @@ def print_single_result(result: dict[str, Any], should_defang: bool = False) -> 
     console.print(
         f"\n[bold]Final Risk Score: [{color}]{final_score} ({risk_level})[/{color}][/bold]"
     )
+    if risk_level == score_mod.UNKNOWN_TIER:
+        console.print("[dim]No reputation source has a record of it: not the same as safe.[/dim]")
+    classes = [c for c in (result.get('classes') or []) if isinstance(c, dict) and c.get('label')]
+    if classes:
+        console.print("[bold]Class:[/bold] " + " · ".join(str(c['label']) for c in classes))
+        for c in classes:
+            console.print(f"[dim]  {c['label']}: {c.get('evidence', '')}[/dim]")
     console.print("-" * 40)
 
 
@@ -599,7 +607,7 @@ def print_aggregated_table(
         # so this column matches `show`, --json/--csv/--stix/--md and the
         # dashboard. Tor is surfaced as a flag, not by re-tiering: the Tor
         # source already contributes a weighted 100 to the composite.
-        risk_level = score_mod.risk_tier(score)
+        risk_level = score_mod.result_tier(res)
         risk_color = _TIER_COLORS[risk_level]
         if is_tor:
             summary_parts.append("[purple]TOR[/purple]")
@@ -1520,7 +1528,7 @@ def handle_watch(args: argparse.Namespace) -> None:
             'previous_score': prev_int if prev is not None else None,
             'new_score': new,
             'delta': delta,
-            'risk_tier': output_mod._risk_tier(new) if hasattr(output_mod, '_risk_tier') else None,
+            'risk_tier': score_mod.result_tier(result),
         }
         deltas.append(event)
         if webhook:

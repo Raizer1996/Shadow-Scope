@@ -97,6 +97,10 @@ def init_db():
     # so cache-derived views (/show, recent strip) can still say "degraded".
     with contextlib.suppress(sqlite3.OperationalError):
         cursor.execute('ALTER TABLE iocs ADD COLUMN last_unavailable TEXT')
+    # How many reputation sources had a record on the latest run. 0 with a
+    # low score reads "Unknown" instead of "Safe"; NULL = not recorded yet.
+    with contextlib.suppress(sqlite3.OperationalError):
+        cursor.execute('ALTER TABLE iocs ADD COLUMN last_opinions INTEGER')
 
     # Table: enrichments
     cursor.execute('''
@@ -665,6 +669,32 @@ def set_last_unavailable(ioc_id: int, unavailable: dict[str, str]) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def set_last_opinions(ioc_id: int, opinions: int) -> None:
+    """Remember how many reputation sources had a record on the latest run."""
+    conn = get_db_connection()
+    try:
+        conn.execute('UPDATE iocs SET last_opinions = ? WHERE id = ?', (int(opinions), ioc_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_last_opinions(ioc_id: int | None) -> int | None:
+    """Stored opinion count, or ``None`` for rows written before it existed."""
+    if ioc_id is None:
+        return None
+    conn = get_db_connection()
+    try:
+        row = conn.execute('SELECT last_opinions FROM iocs WHERE id = ?', (ioc_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+    if not row or row["last_opinions"] is None:
+        return None
+    return int(row["last_opinions"])
 
 
 def get_last_unavailable(ioc_id: int) -> dict[str, str]:
