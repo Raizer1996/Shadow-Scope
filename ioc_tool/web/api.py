@@ -708,7 +708,45 @@ def _build_modules_from_cache(ioc_id: int) -> tuple[dict[str, Any], list[tuple[s
         if block is not None:
             modules[userlists.BLOCK_SOURCE] = {"score": 100, "data": block}
             scores.append((userlists.BLOCK_SOURCE, 100))
+    # A URL is shown with its host's cached composite as a floor, mirroring
+    # what enrichment returns (core.enrich._with_url_host). The ``Host`` row
+    # is never stored: it is rebuilt here from the host's own cached rows, so
+    # nothing is looked up. Not added to ``scores``: see ``_cached_final``.
+    url_host = (modules.get("URL") or {}).get("data", {}).get("host") if modules else None
+    if url_host and enrich._url_host_floor_enabled():
+        host = str(url_host).lower().rstrip(".")
+        host_id = database.get_ioc_id(host)
+        if host_id is not None and host_id != ioc_id:
+            host_modules, host_scores = _build_modules_from_cache(host_id)
+            if host_modules:
+                host_score = _cached_final(host_modules, host_scores)
+                modules["Host"] = {
+                    "score": host_score,
+                    "data": {
+                        "host": host,
+                        "type": parser.detect_type(host),
+                        "tier": output._risk_tier(host_score),
+                        "allowlisted": False,
+                        "degraded": bool(database.get_last_unavailable(host_id)),
+                    },
+                }
     return modules, scores
+
+
+def _cached_final(modules: dict[str, Any], scores: list[tuple[str, int]]) -> int:
+    """Composite for a result rebuilt by ``_build_modules_from_cache``.
+
+    The ``Host`` row is a floor, not one more source: it must not earn the
+    corroboration bonus together with the URL's own sources, exactly as in
+    ``core.enrich._with_url_host``.
+    """
+    from ..core import score as score_mod
+
+    final = score_mod.calculate_final_risk(scores)
+    host = modules.get("Host")
+    if isinstance(host, dict):
+        return max(final, int(host.get("score") or 0))
+    return final
 
 
 _SOURCE_REGISTRY: list[dict[str, Any]] = [
@@ -1019,7 +1057,7 @@ def ui_recent(
             "ioc": row["value"],
             "type": row["type"],
             "modules": modules,
-            "final_score": score_mod.calculate_final_risk(scores),
+            "final_score": _cached_final(modules, scores),
         }
         last_score = row.get("last_score")
         prev_score = int(last_score) if last_score is not None else None
@@ -1078,7 +1116,7 @@ def ui_pivot(
             "ioc": row["value"],
             "type": row["type"],
             "modules": modules,
-            "final_score": score_mod.calculate_final_risk(scores),
+            "final_score": _cached_final(modules, scores),
         }
         last_score = row.get("last_score")
         prev_score = int(last_score) if last_score is not None else None
@@ -1928,8 +1966,7 @@ def show_cached(
     ioc_type = parser.detect_type(refanged)
     modules, scores = _build_modules_from_cache(ioc_id)
 
-    from ..core import score as score_mod
-    final_score = score_mod.calculate_final_risk(scores)
+    final_score = _cached_final(modules, scores)
 
     result: dict[str, Any] = {
         "ioc": refanged,

@@ -27,6 +27,8 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   field `via_host`). The host's sources are not copied in. The score is
   written to history once. `URL_HOST_FLOOR=0` turns this off. Costs one
   host lookup per distinct host, cached like any other.
+  Cached views (`/show`, the dashboard's recent list) rebuild the `Host`
+  row from the host's cached rows, without a lookup.
 - **Evidence in the detail column** (dashboard, MCP compact output): URLhaus
   host rows read `2 URLs reported · 0 online · newest 2023-09-26`, OTX rows
   say when OTX whitelists the indicator or the host is merely popular, and

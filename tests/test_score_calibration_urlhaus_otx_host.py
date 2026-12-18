@@ -298,3 +298,48 @@ def test_domains_and_ips_are_not_affected(db, monkeypatch):
     asked = _plan(monkeypatch, {"domain": [("Feodo", 95)]})
     result = enrich.enrich_ioc("login.evil.example", "domain")
     assert asked == [("login.evil.example", "domain")] and "Host" not in result["modules"]
+
+
+# ----------------------------------------------- cached views keep the floor
+
+
+def _store(db, value, ioc_type, source, score_value, data):
+    ioc_id = db.add_or_update_ioc(value, ioc_type)
+    db.add_enrichment(ioc_id, source, data, score_value)
+    return ioc_id
+
+
+def test_cached_views_rebuild_the_host_floor(db):
+    host_id = _store(db, "login.evil.example", "domain", "urlhaus", 95, {"url_status": "online"})
+    url_id = _store(db, URL, "url", "urlinfo", 16, {"host": "login.evil.example", "path": "/verify.php"})
+    assert host_id != url_id
+
+    modules, scores = api._build_modules_from_cache(url_id)
+    assert modules["Host"]["score"] == 90 and modules["Host"]["data"]["tier"] == "Critical"
+    assert ("Host", 90) not in scores                  # a floor, not a corroborating source
+    assert api._cached_final(modules, scores) == 90
+    assert api.show_cached(ioc=URL, defang=False)["final_score"] == 90
+
+    # The host on its own is unaffected, and so is a URL whose host was never looked up.
+    host_modules, host_scores = api._build_modules_from_cache(host_id)
+    assert "Host" not in host_modules and api._cached_final(host_modules, host_scores) == 90
+    other = _store(db, "https://quiet.example/a", "url", "urlinfo", 16, {"host": "quiet.example"})
+    assert "Host" not in api._build_modules_from_cache(other)[0]
+
+
+def test_cached_floor_earns_no_corroboration_bonus(db):
+    _store(db, "login.evil.example", "domain", "urlhaus", 70, {"url_status": "offline"})
+    url_id = _store(db, URL, "url", "urlhaus", 70, {"url_status": "offline"})
+    _store(db, URL, "url", "urlinfo", 16, {"host": "login.evil.example"})
+    modules, scores = api._build_modules_from_cache(url_id)
+    # 70 * 0.95 = 66.5 -> 67 for both; one source of the URL's own, so no +10.
+    assert modules["Host"]["score"] == 67 and api._cached_final(modules, scores) == 67
+
+
+def test_cached_floor_respects_the_switch(db, monkeypatch):
+    _store(db, "login.evil.example", "domain", "urlhaus", 95, {"url_status": "online"})
+    url_id = _store(db, URL, "url", "urlinfo", 16, {"host": "login.evil.example"})
+    monkeypatch.setenv("URL_HOST_FLOOR", "0")
+    modules, scores = api._build_modules_from_cache(url_id)
+    assert "Host" not in modules and api._cached_final(modules, scores) == 8
+
