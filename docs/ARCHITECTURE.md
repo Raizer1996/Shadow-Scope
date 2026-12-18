@@ -173,6 +173,15 @@ suspicious TLD / IDN homograph), not their mean — the checks are independent
 detectors, so a sub-check with nothing to report must not cancel out a real
 detection.
 
+**Look-alike check** (`heuristics.typosquat_check`) compares the registrable label with two lists and keeps the stronger match (`typosquat.source`: `watchlist` or `builtin`):
+
+| List | Compared | Flags |
+|---|---|---|
+| `WATCHLIST_DOMAINS` (the user's own names) | the whole label | visual substitution 95 · one edit 85 · two edits 75 / 55 |
+| Built-in brands (about 70, `WATCHLIST_BUILTIN=0` turns it off) | the label and each hyphen-separated part | visual substitution of a 5+ letter brand 95 · one edit from an 8+ letter brand 60 · the brand itself beside a credential word (`login`, `verify`, `secure`, `billing` ...) 60 (`kind`: `confusable` / `typo` / `combo`) |
+
+The built-in rules are stricter because nobody vetted those names against the user's traffic: plain typos of short brands are ordinary words (`goggle`, `stream`, `finance`), and brands that are generic words (`booking`, `visa`, `ups`) are left out. The brand on its own label is never a match, whatever the TLD. Like every heuristic it is weighted 0.5: a visual substitution alone reads 48 Medium, a combo 30 Low. A URL inherits it through the `Host` floor, an e-mail address through its domain.
+
 Tiers:
 
 | Range | Label    |
@@ -254,6 +263,7 @@ All secrets in `.env` (gitignored). Template: `ioc_tool/.env.example` (also ship
 | `RETENTION_DAYS` | Per-(ioc, source) row age cap before the in-process janitor prunes (default 90 d). |
 | `AUTO_PRUNE` | `0` disables the in-process janitor entirely. |
 | `WATCHLIST_DOMAINS`, `ALLOWLIST_CIDRS`, `ALLOWLIST_DOMAINS` | Heuristics / pre-enrichment filters; see comments in `.env.example`. |
+| `WATCHLIST_BUILTIN` | Default on. `0` turns off the built-in brand list of the look-alike check (`heuristics._BUILTIN_BRANDS`). |
 
 ## Conventions
 

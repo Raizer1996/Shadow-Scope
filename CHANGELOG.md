@@ -7,6 +7,18 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Built-in brand list for the look-alike check.** `WATCHLIST_DOMAINS` is
+  empty on a fresh install, so the check never ran: a host such as
+  `secure-paypa1-login` matched nothing. About 70 of the most imitated
+  names are now built in, compared locally (never looked up), against the
+  label and each hyphen-separated part of it. Flags: a visual substitution
+  (`paypa1`, `rnicrosoft`) 95; one edit from a long brand (`facebok`) 60;
+  the brand beside a credential word (`apple-id-verify`,
+  `microsoft-login`) 60. Weighted 0.5 like every heuristic, so 48 Medium
+  and 30 Low on their own. URLs inherit it through the host floor, e-mail
+  addresses through their domain. Your own watchlist keeps its looser
+  rules. `WATCHLIST_BUILTIN=0` turns the list off.
+
 - **Unknown tier.** A score below 20 used to read "Safe" even when no
   reputation source had a record of the indicator: an unregistered
   look-alike domain, a hash nobody has seen, or a run where every source

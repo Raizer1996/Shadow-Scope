@@ -192,6 +192,7 @@ If pursuing one milestone at a time, these give the biggest SOC bang-per-buck:
 
 ## Done
 
+- [x] **Built-in brand list for look-alikes** (2026-12-18, from the usage review) — `heuristics._BUILTIN_BRANDS` (about 70 names) checked per hyphen-separated token with strict rules (visual substitution 95, one edit from an 8+ letter brand 60, brand + credential word 60); `WATCHLIST_BUILTIN=0` turns it off; the user's `WATCHLIST_DOMAINS` keeps the looser rules. Closes the scoring batch of the review
 - [x] **Unknown tier + class labels** (2026-12-18, from the usage review) — zero reputation records and a score under 20 reads Unknown, not Safe (`score.count_opinions`, `risk_tier(score, opinions)`, `iocs.last_opinions`); `core/classify.py` labels what an indicator is (Tor exit, scanner, resolver, CDN, cloud ...) with evidence, on every output surface; replaces the dashboard's word-search "CDN-fronted" chip. Next from the same review: a built-in brand list for look-alike checks
 - [x] **Score calibration: OTX, URLhaus, URL host floor** (2026-12-18, from the usage review) — OTX pulses and free-text adversaries are a soft vote, OTX whitelist / popularity validation is honoured; URLhaus host listings are scored by online status and recency instead of a flat 80; a URL takes its host's composite as a floor (`Host` module, `via_host`, `URL_HOST_FLOOR`); detail lines carry the evidence. Next from the same review: an Unknown tier, class labels (Tor exit / scanner / CDN / resolver) separate from the score, a built-in brand list for look-alike checks
 

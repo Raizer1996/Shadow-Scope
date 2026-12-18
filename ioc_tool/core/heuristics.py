@@ -522,23 +522,163 @@ def tld_check(domain: str) -> dict | None:
     return None
 
 
-def typosquat_check(domain: str, watchlist: list[str] | None = None) -> dict | None:
-    """Flag the domain when its label is close to any watchlist brand.
+# ---------------------------------------------------------------------------
+# Built-in brand list
+# ---------------------------------------------------------------------------
+#
+# ``WATCHLIST_DOMAINS`` is empty on a fresh install, so the look-alike check
+# never ran: ``secure-paypa1-login`` matched nothing. These are the names
+# phishing kits impersonate most. The list is only ever compared against a
+# domain that is already being checked; it never causes a lookup.
+#
+# The rules are stricter than for the user's own watchlist, because nobody
+# vetted these names against the user's traffic and many are ordinary words:
+#
+#   * a visual substitution of a brand (paypa1, rnicrosoft, g00gle)   -> 95
+#   * one edit away from a brand of 8+ letters (facebok, linkedln)    -> 60
+#   * the brand itself next to a credential word (apple-id-verify)    -> 60
+#
+# Plain typos of short brands are not flagged: "goggle", "paypay", "stream",
+# "finance" and "discard" are one edit from a brand and perfectly ordinary.
+# Generic words that happen to be brands (booking, visa, ups, ledger,
+# proton) are left out: next to "support" or "account" they describe half
+# the web. ``WATCHLIST_BUILTIN=0`` turns the list off.
+_BUILTIN_BRANDS: frozenset[str] = frozenset({
+    # mail, identity, productivity
+    "microsoft", "office365", "outlook", "onedrive", "sharepoint", "google", "gmail",
+    "youtube", "apple", "icloud", "yahoo", "protonmail", "dropbox", "adobe", "docusign",
+    "okta", "zoom", "slack", "salesforce", "github", "gitlab",
+    # shopping, media, social
+    "amazon", "ebay", "walmart", "aliexpress", "alibaba", "netflix", "spotify",
+    "facebook", "instagram", "whatsapp", "linkedin", "twitter", "tiktok", "telegram",
+    "discord", "snapchat", "steam", "steamcommunity", "roblox", "airbnb",
+    # payments, banks, crypto
+    "paypal", "venmo", "cashapp", "stripe", "revolut", "mastercard", "americanexpress",
+    "chase", "wellsfargo", "bankofamerica", "citibank", "hsbc", "barclays", "santander",
+    "coinbase", "binance", "metamask", "kraken", "blockchain", "trustwallet", "opensea",
+    # delivery
+    "dhl", "fedex", "usps", "royalmail",
+})
 
-    ``watchlist`` defaults to whatever ``_watchlist()`` reads from
-    ``WATCHLIST_DOMAINS``. Returns ``None`` when no brand is within
-    distance 2 (or the watchlist is empty, or the input is too short to
-    score meaningfully). Identical matches are skipped — the brand on its
+# Words that turn "<brand>-<word>" into a credential or payment lure.
+_CREDENTIAL_WORDS: frozenset[str] = frozenset({
+    "login", "logon", "signin", "signon", "sso", "auth", "authenticate", "authentication",
+    "secure", "security", "verify", "verification", "validate", "confirm", "confirmation",
+    "account", "accounts", "password", "recover", "recovery", "unlock", "suspended", "limited",
+    "billing", "payment", "payments", "invoice", "refund", "wallet", "support", "helpdesk",
+    "service", "update", "alert", "webmail", "2fa", "mfa", "id",
+})
+
+_BUILTIN_CONFUSABLE_MIN_LEN = 5    # brand length for a visual-substitution match
+_BUILTIN_TYPO_MIN_LEN = 8          # brand length for a one-edit match
+
+
+def _builtin_enabled() -> bool:
+    """``WATCHLIST_BUILTIN=0`` turns the built-in brand list off (default on)."""
+    return os.getenv("WATCHLIST_BUILTIN", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _builtin_token_hit(token: str, others: list[str]) -> tuple[int, str, str, int, int, list[str]] | None:
+    """Best built-in match for one hyphen-separated token of a label.
+
+    Returns ``(score, kind, brand, distance, raw_distance, confusables)``.
+    """
+    best: tuple[int, str, str, int, int, list[str]] | None = None
+
+    def offer(candidate: tuple[int, str, str, int, int, list[str]]) -> None:
+        nonlocal best
+        # Higher score first, then the longer brand: the more specific match.
+        if best is None or (candidate[0], len(candidate[2])) > (best[0], len(best[2])):
+            best = candidate
+
+    lure = any(other in _CREDENTIAL_WORDS for other in others)
+    for brand in _BUILTIN_BRANDS:
+        if token == brand:
+            if lure:
+                offer((60, "combo", brand, 0, 0, []))
+            continue
+        if len(brand) >= _BUILTIN_CONFUSABLE_MIN_LEN:
+            for word in _CREDENTIAL_WORDS:
+                if len(word) >= 4 and token in (brand + word, word + brand):
+                    offer((60, "combo", brand, 0, 0, []))
+                    break
+        if abs(len(token) - len(brand)) > 2:
+            continue
+        raw_d = _damerau_levenshtein(token, brand)
+        if raw_d == 0:
+            continue
+        if len(brand) >= _BUILTIN_CONFUSABLE_MIN_LEN and _confusable_distance(token, brand) == 0:
+            confusables = _detected_confusables(token, brand)
+            if confusables:
+                offer((95, "confusable", brand, 0, raw_d, confusables))
+                continue
+        if raw_d == 1 and len(brand) >= _BUILTIN_TYPO_MIN_LEN:
+            offer((60, "typo", brand, 1, 1, []))
+    return best
+
+
+def _builtin_check(label: str) -> dict | None:
+    """Compare a registrable label, and each hyphen-separated part of it, to the built-in brands."""
+    label = label.lower()
+    if len(label) < 4 or label in _BUILTIN_BRANDS:
+        return None  # the brand on its own label, whatever the TLD, is not a look-alike
+    tokens = [t for t in label.split("-") if t]
+    best: tuple[int, str, str, int, int, list[str]] | None = None
+    best_token = ""
+    for index, token in enumerate(tokens):
+        hit = _builtin_token_hit(token, tokens[:index] + tokens[index + 1:])
+        if hit is not None and (best is None or (hit[0], len(hit[2])) > (best[0], len(best[2]))):
+            best, best_token = hit, token
+    if best is None:
+        return None
+    score, kind, brand, distance, raw_d, confusables = best
+    return {
+        "score": score,
+        "label": label,
+        "match": brand,
+        "distance": distance,
+        "raw_distance": raw_d,
+        "confusables": confusables,
+        "kind": kind,
+        "token": best_token,
+        "source": "builtin",
+    }
+
+
+def typosquat_check(domain: str, watchlist: list[str] | None = None) -> dict | None:
+    """Flag the domain when its label imitates a brand.
+
+    With an explicit ``watchlist`` only that list is used. Without one the
+    user's ``WATCHLIST_DOMAINS`` is checked with the rules below, and the
+    built-in brand list with its own stricter rules (see
+    ``_BUILTIN_BRANDS``); the stronger of the two matches is returned,
+    tagged ``source: "watchlist"`` or ``"builtin"``.
+
+    Returns ``None`` when nothing matches, or the input is too short to
+    score meaningfully. Identical matches are skipped — the brand on its
     own domain is not a typosquat.
 
-    Score mapping:
+    Score mapping for the watchlist:
         distance 1, confusable-only  → 95  (visual phish — most dangerous)
         distance 1                   → 85
         distance 2, confusable-only  → 75
         distance 2                   → 55
     """
-    if watchlist is None:
-        watchlist = _watchlist()
+    if watchlist is not None:
+        return _watchlist_check(domain, watchlist)
+    own = _watchlist()
+    hit = _watchlist_check(domain, own) if own else None
+    label = _extract_label(domain)
+    if label.lower() in own:
+        return None  # the user's own brand on its own label
+    builtin = _builtin_check(label) if _builtin_enabled() else None
+    if hit is None or (builtin is not None and builtin["score"] > hit["score"]):
+        return builtin
+    return hit
+
+
+def _watchlist_check(domain: str, watchlist: list[str]) -> dict | None:
+    """The look-alike check against an explicit list of brands (the user's own)."""
     if not watchlist:
         return None
 
@@ -593,4 +733,5 @@ def typosquat_check(domain: str, watchlist: list[str] | None = None) -> dict | N
         "distance": distance,
         "raw_distance": raw_d,
         "confusables": confusables,
+        "source": "watchlist",
     }
