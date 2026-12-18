@@ -269,6 +269,7 @@ def test_extract_iocs_keeps_the_dict_shape():
 
 
 def test_mcp_extract_reports_ignored_and_enriches_only_the_rest(monkeypatch):
+    pytest.importorskip("mcp", reason="MCP extra not installed")  # optional dependency
     from ioc_tool import mcp_server
 
     asked: list[str] = []
