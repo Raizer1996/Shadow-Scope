@@ -235,6 +235,14 @@ python3 -m ioc_tool.main enrich -f iocs.txt --csv > report.csv
 
 `--json` emits the full result payload; `--csv` flattens to the key columns (IOC, type, final score, risk tier, per-source highlights). Both keep stdout parse-clean — banners and warnings are routed to stderr.
 
+**Large batches and rate limits**
+
+```bash
+python3 -m ioc_tool.main enrich -f iocs.txt --wait
+```
+
+VirusTotal's free tier allows 4 lookups a minute. A batch spends them on hashes and URLs first, then IPs, then bare domains; whatever does not fit comes back marked `rate_limited` (run again later: answered sources are cached, only the missing ones are fetched). `--wait` queues for them instead and finishes complete, at about a minute per four VirusTotal lookups.
+
 **Sandbox analyze a file or URL** (file vs URL auto-detected)
 
 ```bash

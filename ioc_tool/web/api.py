@@ -1881,27 +1881,23 @@ async def enrich_bulk(
     """Enrich many IOCs concurrently.
 
     Unknown-type entries are dropped (with no exception) so a single bad
-    value in a batch doesn't break the whole request. Each accepted IOC
-    runs through the existing async pipeline via ``asyncio.gather``.
+    value in a batch doesn't break the whole request. Accepted IOCs run
+    through ``enrich.enrich_many_async``: started in spend order (hashes
+    and URLs first, so scarce sources go to them), returned in input order.
     """
-    tasks = []
+    typed: list[tuple[str, str]] = []
     for raw in payload.iocs:
         refanged = defang_mod.refang(raw)
         ioc_type = parser.detect_type(refanged)
         if ioc_type == "unknown":
             continue
-        tasks.append(enrich.enrich_ioc_async(refanged, ioc_type))
+        typed.append((refanged, ioc_type))
 
-    if not tasks:
+    if not typed:
         return []
 
-    raw_results = await asyncio.gather(*tasks, return_exceptions=True)
-    results: list[dict[str, Any]] = []
-    for item in raw_results:
-        if isinstance(item, BaseException):
-            # Never crash the whole batch — match the CLI contract.
-            continue
-        results.append(_apply_output_defang(item, defang))
+    # A crashing IOC is dropped, never the whole batch — the CLI contract.
+    results = [_apply_output_defang(item, defang) for item in await enrich.enrich_many_async(typed)]
     if summary:
         results = await _attach_summaries(results)
     return results
@@ -1930,20 +1926,17 @@ async def extract_and_enrich(
     for bucket in extracted.values():
         iocs_to_process.extend(bucket)
 
-    tasks = []
+    typed: list[tuple[str, str]] = []
     for raw in iocs_to_process:
         refanged = defang_mod.refang(raw)
         ioc_type = parser.detect_type(refanged)
         if ioc_type == "unknown":
             continue
-        tasks.append(enrich.enrich_ioc_async(refanged, ioc_type))
+        typed.append((refanged, ioc_type))
 
-    raw_results = await asyncio.gather(*tasks, return_exceptions=True) if tasks else []
-    results: list[dict[str, Any]] = []
-    for item in raw_results:
-        if isinstance(item, BaseException):
-            continue
-        results.append(_apply_output_defang(item, defang))
+    # Started in spend order, returned in extraction order.
+    enriched = await enrich.enrich_many_async(typed) if typed else []
+    results = [_apply_output_defang(item, defang) for item in enriched]
 
     if summary:
         results = await _attach_summaries(results)

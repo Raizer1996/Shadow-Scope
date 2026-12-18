@@ -7,6 +7,20 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Spend order.** VirusTotal's free tier is 4 lookups a minute, and a
+  batch used to hand them to whichever indicator came first. A batch now
+  starts hashes and URLs first, then IPs, e-mail addresses and bare
+  domains, and the rate limiter serves its queue in the same order. When
+  a batch is larger than the quota, the indicators that come back
+  `rate_limited` are the ones that needed the lookup least. Results are
+  still returned in input order. Applies to the CLI, the MCP bulk tools
+  and the REST `/enrich/bulk` and `/extract` endpoints.
+- **`--wait`.** Queue for rate-limited sources instead of giving up after
+  30 s. A batch then runs 4 indicators at a time and finishes complete
+  rather than degraded, at about a minute per four VirusTotal lookups,
+  with a progress count. After a rate-limited run without it the CLI now
+  says so and names the flag.
+
 - **Built-in brand list for the look-alike check.** `WATCHLIST_DOMAINS` is
   empty on a fresh install, so the check never ran: a host such as
   `secure-paypa1-login` matched nothing. About 70 of the most imitated

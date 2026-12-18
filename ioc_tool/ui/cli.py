@@ -663,6 +663,9 @@ def handle_enrich(args: argparse.Namespace) -> None:
     want_stix = getattr(args, 'stix', False)
     want_md = getattr(args, 'md', False)
     no_cache = bool(getattr(args, 'no_cache', False))
+    wait = enrich.DEFAULT_WAIT_S if getattr(args, 'wait', False) else None
+    # Passed on only when asked for, so the plain call is unchanged.
+    wait_opt: dict[str, Any] = {'wait': wait} if wait else {}
     machine_readable = want_json or want_csv or want_stix or want_md
     msg_console = err_console if machine_readable else console
 
@@ -742,17 +745,32 @@ def handle_enrich(args: argparse.Namespace) -> None:
             # Single-IOC path stays sync-wrapped so the spinner cleans up.
             value, ioc_type = typed_iocs[0]
             if machine_readable:
-                results = [enrich.enrich_ioc(value, ioc_type, no_cache=no_cache)]
+                results = [enrich.enrich_ioc(value, ioc_type, no_cache=no_cache, **wait_opt)]
             else:
-                with console.status("[bold green]Enriching IOC...[/bold green]"):
-                    results = [enrich.enrich_ioc(value, ioc_type, no_cache=no_cache)]
+                label = "Enriching IOC (waiting for rate-limited sources)..." if wait else "Enriching IOC..."
+                with console.status(f"[bold green]{label}[/bold green]"):
+                    results = [enrich.enrich_ioc(value, ioc_type, no_cache=no_cache, **wait_opt)]
         else:
-            # Bulk path — fan out across IOCs in parallel via enrich_many.
+            # Bulk path — enrich_many starts the batch in spend order
+            # (hashes and URLs first) and returns it in input order.
+            total = len(typed_iocs)
             if machine_readable:
-                results = enrich.enrich_many(typed_iocs, no_cache=no_cache)
+                results = enrich.enrich_many(typed_iocs, no_cache=no_cache, **wait_opt)
+            elif wait:
+                # Wait mode is slow on purpose (about a minute per four
+                # VirusTotal lookups): show how far it has got.
+                with console.status(
+                    f"[bold green]Enriching {total} IOCs, waiting for rate-limited sources: 0/{total} done[/bold green]"
+                ) as status:
+                    def _progress(done: int, of: int, _result: dict | None) -> None:
+                        status.update(
+                            f"[bold green]Enriching {of} IOCs, waiting for rate-limited sources: "
+                            f"{done}/{of} done[/bold green]"
+                        )
+                    results = enrich.enrich_many(typed_iocs, no_cache=no_cache, wait=wait, on_progress=_progress)
             else:
                 with console.status(
-                    f"[bold green]Enriching {len(typed_iocs)} IOCs in parallel...[/bold green]"
+                    f"[bold green]Enriching {total} IOCs in parallel...[/bold green]"
                 ):
                     results = enrich.enrich_many(typed_iocs, no_cache=no_cache)
 
@@ -831,6 +849,14 @@ def handle_enrich(args: argparse.Namespace) -> None:
                     f"[yellow]⚠ {res.get('ioc')}: degraded — no answer from {missing}. "
                     "Score uses the remaining sources; history not updated.[/yellow]"
                 )
+        if not wait and any(
+            reason == 'rate_limited'
+            for res in results for reason in (res.get('unavailable') or {}).values()
+        ):
+            console.print(
+                "[dim]Some sources were rate-limited. Run again to fetch only what is missing "
+                "(the rest is cached), or add --wait to queue for them.[/dim]"
+            )
         if want_summary:
             for idx, res in enumerate(results):
                 verdict = summaries.get(idx)
@@ -1688,6 +1714,13 @@ def interactive_mode() -> None:
 # ---------------------------------------------------------------------------
 
 
+_WAIT_HELP = (
+    'Queue for rate-limited sources instead of giving up after 30 s, so results come back '
+    'complete rather than degraded. A batch then runs 4 indicators at a time; expect about '
+    'a minute per four VirusTotal lookups.'
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level argparse parser with all subcommands.
 
@@ -1722,6 +1755,12 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=False,
         help='Bypass the SQLite enrichment cache — every source refetches fresh data',
+    )
+    parser_arg.add_argument(
+        '--wait',
+        action='store_true',
+        default=False,
+        help=_WAIT_HELP,
     )
     subparsers = parser_arg.add_subparsers(dest='command', metavar='<command>')
 
@@ -1785,6 +1824,12 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=argparse.SUPPRESS,
         help='Bypass the SQLite enrichment cache — every source refetches fresh data',
+    )
+    p_enrich.add_argument(
+        '--wait',
+        action='store_true',
+        default=argparse.SUPPRESS,
+        help=_WAIT_HELP,
     )
     p_enrich.add_argument(
         '--webhook',

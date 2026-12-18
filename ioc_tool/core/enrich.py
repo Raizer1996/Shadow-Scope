@@ -70,7 +70,18 @@ from ..modules import (
 from ..modules import (
     asn as asn_mod,
 )
-from . import allowlist, classify, database, heuristics, http, parser, score, urlinfo, userlists
+from . import (
+    allowlist,
+    classify,
+    database,
+    heuristics,
+    http,
+    parser,
+    ratelimit,
+    score,
+    urlinfo,
+    userlists,
+)
 
 # Per-call ``--no-cache`` toggle — propagates from enrich_ioc{,_async}
 # into _run_source via a ContextVar so we don't have to thread the flag
@@ -78,6 +89,39 @@ from . import allowlist, classify, database, heuristics, http, parser, score, ur
 # preserves the active context for the worker thread, so a value set in
 # the orchestrator is visible to the source worker without any glue.
 no_cache_ctx: ContextVar[bool] = ContextVar("no_cache_ctx", default=False)
+
+# Spend order. Some buckets are scarce (VirusTotal: 4 requests a minute), so
+# in a batch the order decides which indicators get an answer and which come
+# back ``rate_limited``. Lower goes first:
+#
+#   hash, URL   the payload and the link: where one scarce lookup most often
+#               settles the question, and what free sources cover least
+#   IP          well covered by free reputation sources (AbuseIPDB, GreyNoise)
+#   e-mail      scored through its domain
+#   domain      bare domains last: a URL already brings its host along
+#
+# The same number orders a batch (``enrich_many_async``) and the queue at an
+# empty bucket (``ratelimit.priority_ctx``). A URL's host and an e-mail's
+# domain are looked up inside the parent's run and inherit its priority.
+SPEND_PRIORITY: dict[str, int] = {'hash': 0, 'url': 0, 'ip': 1, 'email': 2, 'domain': 3}
+_SPEND_PRIORITY_OTHER = 4   # CVE, ASN: none of their sources is scarce
+
+# ``--wait``: how long one request may queue for a token.
+DEFAULT_WAIT_S = 900.0
+# Head start each priority group gets over the next when a plain batch fans
+# out. Worker threads race to the bucket, so without it "started first" does
+# not reliably mean "reached VirusTotal's four free tokens first".
+_SPEND_STAGGER_S = 0.05
+# In wait mode a batch runs this many indicators at a time. Each waiting
+# request holds a worker thread, so an unbounded fan-out would park the whole
+# thread pool behind VirusTotal and stall the free sources too. Matches
+# VirusTotal's 4 a minute.
+_WAIT_CONCURRENCY = 4
+
+
+def spend_priority(ioc_type: str) -> int:
+    """Where ``ioc_type`` stands in the queue for scarce sources (lower first)."""
+    return SPEND_PRIORITY.get(ioc_type, _SPEND_PRIORITY_OTHER)
 
 
 # Cache TTL — how long a cached row is considered fresh before we refetch.
@@ -540,6 +584,7 @@ async def enrich_ioc_async(
     ioc_type: str,
     *,
     no_cache: bool = False,
+    wait: float | None = None,
 ) -> dict:
     """Run every applicable enrichment source for ``value`` in parallel.
 
@@ -551,12 +596,18 @@ async def enrich_ioc_async(
 
     Set ``no_cache=True`` to force a fresh fetch from every source,
     bypassing the SQLite cache.
+
+    ``wait`` (seconds) lets each request queue that long for its turn at a
+    rate-limited source instead of the default 30 s, so the result comes
+    back complete rather than ``degraded``.
     """
     # Opportunistic cache janitor — bounded to one age-prune per process per
     # workspace per day. Silent on failure so this can't break enrichment.
     maybe_auto_prune()
 
     no_cache_token = no_cache_ctx.set(no_cache) if no_cache else None
+    priority_token = ratelimit.priority_ctx.set(spend_priority(ioc_type))
+    patience_token = http.patience_ctx.set(float(wait)) if wait and wait > 0 else None
     # Fresh rate-limit ledger for this fan-out. Any module hitting a 429
     # via core.http will record its source key here; the failover hook
     # in _enrich_ioc_inner reads the ledger after gather.
@@ -567,6 +618,9 @@ async def enrich_ioc_async(
     finally:
         http.rate_limited_ctx.reset(ledger_token)
         http.failures_ctx.reset(failures_token)
+        ratelimit.priority_ctx.reset(priority_token)
+        if patience_token is not None:
+            http.patience_ctx.reset(patience_token)
         if no_cache_token is not None:
             no_cache_ctx.reset(no_cache_token)
 
@@ -1186,6 +1240,7 @@ async def enrich_ioc_stream(
     no_cache_token = no_cache_ctx.set(no_cache) if no_cache else None
     ledger_token = http.rate_limited_ctx.set(set())
     failures_token = http.failures_ctx.set({})
+    priority_token = ratelimit.priority_ctx.set(spend_priority(ioc_type))
     try:
         value = parser.normalize_value(value, ioc_type)
 
@@ -1268,48 +1323,116 @@ async def enrich_ioc_stream(
     finally:
         http.rate_limited_ctx.reset(ledger_token)
         http.failures_ctx.reset(failures_token)
+        ratelimit.priority_ctx.reset(priority_token)
         if no_cache_token is not None:
             no_cache_ctx.reset(no_cache_token)
 
 
-def enrich_ioc(value: str, ioc_type: str, *, no_cache: bool = False) -> dict:
+def enrich_ioc(
+    value: str, ioc_type: str, *, no_cache: bool = False, wait: float | None = None,
+) -> dict:
     """Sync wrapper: drives :func:`enrich_ioc_async` via :func:`asyncio.run`.
 
     Existing call sites (``cli.handle_enrich``, ``cli.handle_show``) stay
     unchanged — only the internals are now parallel. The optional
     ``no_cache`` flag forces every source to refetch rather than reading
-    from the SQLite cache, matching the ``--no-cache`` CLI flag.
+    from the SQLite cache, matching the ``--no-cache`` CLI flag; ``wait``
+    matches ``--wait``.
     """
-    return asyncio.run(enrich_ioc_async(value, ioc_type, no_cache=no_cache))
+    return asyncio.run(enrich_ioc_async(value, ioc_type, no_cache=no_cache, wait=wait))
+
+
+def spend_order(iocs: list[tuple[str, str]]) -> list[int]:
+    """Indexes of ``iocs`` in the order a batch should start them.
+
+    Stable: indicators of equal priority keep their input order.
+    """
+    return sorted(range(len(iocs)), key=lambda i: spend_priority(iocs[i][1]))
 
 
 async def enrich_many_async(
     iocs: list[tuple[str, str]],
     *,
     no_cache: bool = False,
+    wait: float | None = None,
+    on_progress: Callable[[int, int, dict | None], None] | None = None,
 ) -> list[dict]:
     """Enrich a batch of (value, ioc_type) pairs in parallel.
 
-    Fans out one ``enrich_ioc_async`` coroutine per IOC, awaited with
-    :func:`asyncio.gather(return_exceptions=True)` so a single crashing
-    IOC can't take down the batch — failed entries are dropped silently
-    (matching the per-source never-crash contract one level up). Order
-    of the returned list matches input order, minus any crashes.
+    One ``enrich_ioc_async`` coroutine per IOC; a crashing IOC can't take
+    down the batch — failed entries are dropped silently (matching the
+    per-source never-crash contract one level up). The returned list is in
+    input order, minus any crashes.
 
-    The wall-clock win is meaningful for SOC bulk-enrichment workflows:
-    20 IOCs sequentially is 20 × max(per-IOC latency); with this fan-out
-    it's still ~max(per-IOC latency) — the source fan-out within each
-    IOC dominates over the per-IOC dimension.
+    **Spend order.** The batch is *started* in :func:`spend_order`: hashes
+    and URLs, then IPs, e-mail, bare domains. Scarce sources hand out their
+    few immediate tokens in that order, and the rate limiter keeps to it
+    for everything that has to queue. So when a batch is larger than
+    VirusTotal's 4 a minute, the indicators that come back ``degraded``
+    are the ones that needed it least.
+
+    **Wait mode.** With ``wait`` (seconds a request may queue), the batch
+    runs a few indicators at a time and each one finishes complete; total
+    time is then set by the scarcest source, about a minute per four
+    VirusTotal lookups. Without it everything fans out at once and a
+    request gives up on an empty bucket after 30 s.
+
+    ``on_progress(done, total, result)`` is called as each indicator
+    finishes (``result`` is ``None`` for one that crashed).
     """
-    tasks = [enrich_ioc_async(value, ioc_type, no_cache=no_cache) for value, ioc_type in iocs]
-    raw = await asyncio.gather(*tasks, return_exceptions=True)
-    return [item for item in raw if not isinstance(item, BaseException)]
+    total = len(iocs)
+    slots: list[dict | None] = [None] * total
+    patient = bool(wait and wait > 0)
+    gate = asyncio.Semaphore(_WAIT_CONCURRENCY) if patient else None
+    done = 0
+    # Only the options that are set, so a plain batch calls
+    # ``enrich_ioc_async(value, ioc_type)`` exactly as it always did.
+    options: dict[str, Any] = {}
+    if no_cache:
+        options['no_cache'] = True
+    if patient:
+        options['wait'] = wait
+
+    async def one(index: int) -> None:
+        nonlocal done
+        value, ioc_type = iocs[index]
+        result: dict | None = None
+        try:
+            if gate is not None:
+                async with gate:
+                    result = await enrich_ioc_async(value, ioc_type, **options)
+            else:
+                result = await enrich_ioc_async(value, ioc_type, **options)
+        except Exception:
+            result = None
+        slots[index] = result
+        done += 1
+        if on_progress is not None:
+            with contextlib.suppress(Exception):
+                on_progress(done, total, result)
+
+    # Tasks start in the order they are created. In wait mode the semaphore
+    # admits them first-come, so creation order is spend order. A plain batch
+    # has no such gate: give each priority group a short head start.
+    running: list[asyncio.Task[None]] = []
+    previous: int | None = None
+    for index in spend_order(iocs):
+        priority = spend_priority(iocs[index][1])
+        if gate is None and previous is not None and priority != previous:
+            await asyncio.sleep(_SPEND_STAGGER_S)
+        previous = priority
+        running.append(asyncio.ensure_future(one(index)))
+    if running:
+        await asyncio.gather(*running)
+    return [item for item in slots if item is not None]
 
 
 def enrich_many(
     iocs: list[tuple[str, str]],
     *,
     no_cache: bool = False,
+    wait: float | None = None,
+    on_progress: Callable[[int, int, dict | None], None] | None = None,
 ) -> list[dict]:
     """Sync wrapper for :func:`enrich_many_async` — used by the bulk CLI path."""
-    return asyncio.run(enrich_many_async(iocs, no_cache=no_cache))
+    return asyncio.run(enrich_many_async(iocs, no_cache=no_cache, wait=wait, on_progress=on_progress))
