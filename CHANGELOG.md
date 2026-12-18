@@ -5,6 +5,46 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Internal indicators are never sent to a provider.** A private,
+  loopback, link-local or CGNAT address, a single-label host, or a name
+  under `.local` / `.corp` / `.lan` / `.internal` / `.home.arpa` used to be
+  looked up like anything else (a private address in a pasted alert went to
+  eight sources). They now short-circuit exactly like an allowlist hit
+  (`allowlisted: true`, `reason: internal`), with no configuration, on every
+  path: CLI, REST, dashboard, MCP. A rule in `ALLOWLIST_CIDRS` /
+  `ALLOWLIST_DOMAINS` still wins and is the reason reported. The rule lives
+  in the new `core/internal.py`.
+- **Text extraction no longer invents or misreads indicators.**
+  - `v7.12.3.4`, `version 1.2.3.4`, `build: 1.2.3.4` are version numbers,
+    not addresses.
+  - "send the report at example.com" is no longer turned into a mailbox:
+    the spaced ` at ` rule now applies to a single indicator only
+    (`refang(value, prose=True)` skips it). `[at]` and `(at)` still work
+    in text.
+  - More file names are rejected as domains (`verify.php`, `login.aspx`,
+    `app.js`, `invoice.docx`, `setup.msi`, `disk.iso`, ...), and nothing
+    from a URL's path or query can surface as a domain.
+
+### Changed
+
+- **Text extraction finds CVE ids and AS numbers** (`CVE-2024-3400`,
+  `AS15169`), not only when they stand alone on a line.
+- **A URL's host is listed as its own indicator.** Reputation usually
+  exists for the host, not for a URL nobody has seen; before, the host was
+  dropped whenever a URL contained it.
+- **Hashes of one file are looked up once.** An MD5 or SHA-1 written next
+  to the SHA-256 of the same file (same line, or consecutive lines labelled
+  `MD5:` / `SHA256:`) is not looked up; the strongest hash is. A plain list
+  of hashes, one per line, is never merged.
+- **Nothing is dropped silently.** `extractor.extract()` returns an
+  `ignored` list (`{value, type, reason}` with `internal_address`,
+  `internal_name`, `version_string` or `same_file` + `same_as`). It is
+  returned by `POST /extract`, `POST /api/ui/extract` and the MCP tool
+  `extract_and_enrich`, printed by `enrich --text` / `enrich -`, and
+  counted in the Batch tab. `extract_iocs()` keeps its dict-only shape.
+
 ## [1.2.0] — 2026-11-13
 
 ### Added

@@ -453,13 +453,15 @@ def test_extract_iocs_filename_excluded():
     assert "script.py" not in domains
 
 
-def test_extract_iocs_url_host_dedupe():
-    """A host already captured in a URL must not also appear as a domain."""
-    text = "Click http://evil.com/bad to see the payload"
+def test_extract_iocs_url_host_is_its_own_indicator():
+    """A URL's host is listed once as a domain, next to the URL itself.
+
+    Reputation usually exists for the host, not for a URL nobody has seen.
+    """
+    text = "Click http://evil.com/bad then http://evil.com/worse to see the payload"
     result = extractor_mod.extract_iocs(text)
     assert any(u.startswith("http://evil.com") for u in result.get("url", []))
-    # evil.com is the URL host, so it should NOT also be in the domain list.
-    assert "evil.com" not in result.get("domain", [])
+    assert result.get("domain") == ["evil.com"]
 
 
 def test_cli_text_flag_parses():

@@ -45,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .. import __version__
-from ..core import database, enrich, extractor, output, parser, userlists
+from ..core import database, enrich, extractor, internal, output, parser, userlists
 from ..core import defang as defang_mod
 from ..core import llm as llm_mod
 from . import _synthesis, eventbus
@@ -932,13 +932,20 @@ async def ui_extract(payload: UiExtractRequest) -> dict[str, Any]:
     ``/api/ui/enrich`` so it can show per-item progress and stop on demand.
     Extraction runs off the event loop; the body is capped at 256 KB and the
     result at 200 indicators. Each line is also tried as a single indicator,
-    which is how CVE ids and ``AS12345`` (not covered by the free-text
-    extractor) get in.
+    which is how lower-case ``as12345`` and other forms the free-text
+    extractor is strict about get in.
+
+    ``ignored`` lists what was recognised and left out on purpose (internal
+    addresses and names, version numbers, a weaker hash of the same file),
+    each as ``{value, type, reason}``, so the analyst can see it was not lost.
     """
     text = payload.text or ""
-    found = await asyncio.to_thread(extractor.extract_iocs, text)
+    extraction = await asyncio.to_thread(extractor.extract, text)
+    found = extraction.iocs
     seen: set[str] = set()
     iocs: list[dict[str, str]] = []
+    ignored: list[dict[str, str]] = list(extraction.ignored)
+    ignored_keys = {(i["type"], i["value"].lower()) for i in ignored}
     skipped = 0
 
     def add(raw: str) -> None:
@@ -949,6 +956,13 @@ async def ui_extract(payload: UiExtractRequest) -> dict[str, Any]:
             return
         value = parser.normalize_value(raw, ioc_type)
         key = value.lower()
+        if (ioc_type, key) in ignored_keys:
+            return
+        why = internal.reason(value, ioc_type)
+        if why:
+            ignored_keys.add((ioc_type, key))
+            ignored.append({"value": value, "type": ioc_type, "reason": why})
+            return
         if key not in seen:
             seen.add(key)
             iocs.append({"value": value, "type": ioc_type})
@@ -965,6 +979,7 @@ async def ui_extract(payload: UiExtractRequest) -> dict[str, Any]:
         "count": min(len(iocs), _UI_EXTRACT_MAX),
         "truncated": max(0, len(iocs) - _UI_EXTRACT_MAX),
         "skipped": skipped,
+        "ignored": ignored[:_UI_EXTRACT_MAX],
     }
 
 
@@ -1856,9 +1871,12 @@ async def extract_and_enrich(
     Mirrors ``shadowscope enrich --text "..."`` — same extractor, same
     enrichment pipeline. The response carries both the raw extraction
     bucket dict (so callers can show what was pulled) and the enrichment
-    results.
+    results. ``ignored`` lists what was recognised and not looked up
+    (internal addresses and names, version numbers, a weaker hash of the
+    same file).
     """
-    extracted = extractor.extract_iocs(payload.text or "")
+    extraction = extractor.extract(payload.text or "")
+    extracted = extraction.iocs
 
     # Flatten across buckets, preserving order — same shape the CLI uses.
     iocs_to_process: list[str] = []
@@ -1883,7 +1901,7 @@ async def extract_and_enrich(
     if summary:
         results = await _attach_summaries(results)
 
-    return {"extracted": extracted, "results": results}
+    return {"extracted": extracted, "ignored": extraction.ignored, "results": results}
 
 
 @app.get("/show", dependencies=[Depends(require_token)])

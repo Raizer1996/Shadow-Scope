@@ -45,11 +45,11 @@ def test_no_enrichment_happens(monkeypatch):
 
 def test_caps(monkeypatch):
     monkeypatch.delenv("SHADOWSCOPE_API_TOKEN", raising=False)
-    many = "\n".join(f"10.{i // 250}.{i % 250}.1" for i in range(260))
+    many = "\n".join(f"11.{i // 250}.{i % 250}.1" for i in range(260))
     body = _post(many).json()
     assert body["count"] == 200 and body["truncated"] == 60
     assert _post("x" * 256_001).status_code == 422
-    assert _post("nothing here at all").json() == {"iocs": [], "count": 0, "truncated": 0, "skipped": 0}
+    assert _post("nothing here at all").json() == {"iocs": [], "count": 0, "truncated": 0, "skipped": 0, "ignored": []}
 
 
 def test_requires_token_when_configured(monkeypatch):

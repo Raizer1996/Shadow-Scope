@@ -77,7 +77,8 @@ Per-source failures are **tri-state** (Nov 2026). A module still returns `None` 
 | `ioc_tool/core/importer.py` | Import from STIX 2.x / CSV / plain text: `parse` (read-only preview) and `apply` (register indicators with case, tags, notes, verdict). No provider calls |
 | `ioc_tool/core/timeline.py` | Chronological events for one cached IOC: source-reported dates plus local history (score changes, verdicts, notes, cases, watchlist). Reads SQLite only |
 | `ioc_tool/core/defang.py` | Defang/refang IOC strings |
-| `ioc_tool/core/extractor.py` | Extract IOCs from arbitrary text blobs |
+| `ioc_tool/core/extractor.py` | Extract IOCs from arbitrary text blobs: IP, domain, URL (its host is listed as an indicator too), hash, e-mail, CVE id, AS number. `extract()` also returns `ignored`: values recognised and left out, each with a reason — `internal_address` / `internal_name`, `version_string` (`v1.2.3.4`), `same_file` (an MD5 or SHA-1 next to the SHA-256 of one file). `extract_iocs()` keeps the dict-only shape |
+| `ioc_tool/core/internal.py` | The one definition of an indicator that never leaves the machine: private, loopback, link-local, CGNAT, multicast and reserved addresses; single-label hosts and names under `.local` / `.corp` / `.lan` / `.internal` / `.home.arpa`. Used by the extractor (leave out, report) and by `core/allowlist.py` (short-circuit enrichment with `reason: internal`, no configuration needed). No network |
 | `ioc_tool/core/enrich.py` | Orchestrate per-source enrichment + cache lookups |
 | `ioc_tool/core/database.py` | SQLite wrapper (IOCs + enrichments tables) |
 | `ioc_tool/core/paths.py` | Resolves the `.env` file + `data/` dir: package dir in a checkout / Docker, per-user dir when installed from a wheel, `SHADOWSCOPE_HOME` overrides |

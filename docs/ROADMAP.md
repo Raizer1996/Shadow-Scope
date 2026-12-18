@@ -192,6 +192,8 @@ If pursuing one milestone at a time, these give the biggest SOC bang-per-buck:
 
 ## Done
 
+- [x] **Extractor: internal, junk, CVE/ASN, one lookup per file** (2026-12-18, from the usage review) — internal addresses and names never reach a provider (`core/internal.py`, built into the allowlist short-circuit); version numbers and more file names are not indicators; no mailbox invented from " at " in prose; CVE ids and AS numbers extracted from text; a URL's host listed as its own indicator; MD5 / SHA-1 of a file folded into its SHA-256; everything left out is returned as `ignored` with a reason
+
 - [x] **Generic webhook** — `shadowscope enrich --webhook=URL` POSTs each enrichment dict as JSON to an external receiver (SIEM intake / ticketing / IR pager). Falls back to `$SHADOWSCOPE_WEBHOOK_URL`; soft-fails on transport / non-2xx errors (stderr warning, exit code stays 0); rate-limited via the shared `webhook` bucket (10/sec); 5 s timeout; reused by `shadowscope watch --webhook` through the shared `core.http.post_webhook` helper (2026-05-17)
 - [x] Repo hygiene — gitignore binaries / cache / debug scripts (2026-05-14)
 - [x] `.env.example` ↔ README sync (2026-05-14)

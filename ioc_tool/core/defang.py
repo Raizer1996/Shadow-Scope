@@ -52,6 +52,9 @@ _REFANG_TEXT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("(/)", "/"),
 )
 
+# The one rule that is only safe on a single indicator, never on prose.
+_SPACED_AT = " at "
+
 # Scheme rewrites. Use a regex so we can preserve case style ("hXXp" → "http",
 # "HXXP" → "HTTP") and only match at the start of a scheme.
 _SCHEME_PATTERN = re.compile(
@@ -73,7 +76,7 @@ def _restore_http_scheme(match: re.Match[str]) -> str:
     return f"{h}{tt}{ps}://"
 
 
-def refang(value: str) -> str:
+def refang(value: str, *, prose: bool = False) -> str:
     """Convert a defanged IOC string back to its live form.
 
     Handles the common defanging conventions used by analysts:
@@ -85,6 +88,11 @@ def refang(value: str) -> str:
     * ``fxp://`` → ``ftp://``
     * Leading / trailing whitespace stripped.
 
+    ``prose=True`` is for whole paragraphs rather than a single indicator.
+    It leaves the spaced form ``" at "`` alone: in running text that word
+    is almost always just the word, and rewriting it turned
+    ``"send the report at example.com"`` into a mailbox nobody wrote.
+
     Idempotent: ``refang(refang(x)) == refang(x)``.
     """
     if value is None:
@@ -93,6 +101,8 @@ def refang(value: str) -> str:
     out = value.strip()
 
     for needle, replacement in _REFANG_TEXT_REPLACEMENTS:
+        if prose and needle == _SPACED_AT:
+            continue
         if needle in out:
             out = out.replace(needle, replacement)
 

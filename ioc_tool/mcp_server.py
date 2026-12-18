@@ -195,12 +195,21 @@ async def extract_and_enrich(
 ) -> dict[str, Any]:
     """Pull IOCs out of free text (log lines, a report, an email) and optionally enrich them.
 
-    Returns ``{extracted: {type: [values]}, results: [...], skipped: [...]}``.
+    Returns ``{extracted: {type: [values]}, ignored: [...], results: [...], skipped: [...]}``.
+
+    ``ignored`` lists values that were recognised and deliberately not looked
+    up, each with a ``reason``: ``internal_address`` / ``internal_name``
+    (private network, never sent to a provider), ``version_string``
+    (``v1.2.3.4`` is not an address) and ``same_file`` (an MD5 or SHA-1 next
+    to the SHA-256 of the same file; ``same_as`` names the hash that was used).
     """
     if len(text) > _MAX_TEXT:
         return {"error": f"text too long ({len(text)} chars); max {_MAX_TEXT}"}
-    found = await asyncio.to_thread(extractor.extract_iocs, text)
+    extraction = await asyncio.to_thread(extractor.extract, text)
+    found = extraction.iocs
     out: dict[str, Any] = {"extracted": found}
+    if extraction.ignored:
+        out["ignored"] = extraction.ignored
     if not enrich_found:
         return out
     flat = [v for t, vals in found.items() if t in _SUPPORTED_TYPES for v in vals]

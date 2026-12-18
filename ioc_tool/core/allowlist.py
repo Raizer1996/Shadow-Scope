@@ -15,6 +15,12 @@ Match rules:
   suffixes. Matches the exact domain or any subdomain
   (``api.corp.example.com`` → match for ``corp.example.com``).
 
+Internal indicators need no configuration: private, loopback, link-local
+and CGNAT addresses, single-label hosts and names under ``.local`` /
+``.corp`` / ``.lan`` / ``.internal`` always short-circuit (see
+:mod:`ioc_tool.core.internal`). A provider has nothing to say about them
+and the lookup itself would disclose the inside of the network.
+
 Empty env / no match → ``None`` (no allowlist hit, proceed normally).
 """
 
@@ -23,6 +29,8 @@ from __future__ import annotations
 import ipaddress
 import os
 from typing import Any
+
+from . import internal
 
 
 def _parse_cidrs() -> list[ipaddress._BaseNetwork]:
@@ -67,7 +75,22 @@ def is_allowlisted(value: str, ioc_type: str) -> dict[str, Any] | None:
 
         {"reason": "cidr", "match": "10.0.0.0/8"}
         {"reason": "domain", "match": "corp.example.com"}
+        {"reason": "internal", "match": "internal_address"}
+
+    A configured rule wins over the built-in internal check, because it
+    names the rule the analyst wrote.
     """
+    hit = _configured_hit(value, ioc_type)
+    if hit is not None:
+        return hit
+    internal_why = internal.reason(value, ioc_type)
+    if internal_why:
+        return {"reason": "internal", "match": internal_why}
+    return None
+
+
+def _configured_hit(value: str, ioc_type: str) -> dict[str, Any] | None:
+    """Match ``value`` against ``ALLOWLIST_CIDRS`` / ``ALLOWLIST_DOMAINS``."""
     if ioc_type == "ip":
         try:
             ip = ipaddress.ip_address(value)
@@ -91,7 +114,7 @@ def is_allowlisted(value: str, ioc_type: str) -> dict[str, Any] | None:
     if ioc_type == "url":
         host = _extract_host(value)
         if host:
-            return is_allowlisted(host, "domain")
+            return _configured_hit(host, "domain")
         return None
 
     return None
