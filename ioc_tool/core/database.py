@@ -101,6 +101,11 @@ def init_db():
     # low score reads "Unknown" instead of "Safe"; NULL = not recorded yet.
     with contextlib.suppress(sqlite3.OperationalError):
         cursor.execute('ALTER TABLE iocs ADD COLUMN last_opinions INTEGER')
+    # JSON {source: reason} of scarce sources that were not asked on the
+    # latest run (source tiers), so a cached view does not read their
+    # absence as "asked, no hit".
+    with contextlib.suppress(sqlite3.OperationalError):
+        cursor.execute('ALTER TABLE iocs ADD COLUMN last_held TEXT')
 
     # Table: enrichments
     cursor.execute('''
@@ -669,6 +674,39 @@ def set_last_unavailable(ioc_id: int, unavailable: dict[str, str]) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def set_last_held(ioc_id: int, held: dict[str, str]) -> None:
+    """Remember which scarce sources were not asked on the latest run (``{}`` clears)."""
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            'UPDATE iocs SET last_held = ? WHERE id = ?',
+            (json.dumps(held) if held else None, ioc_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_last_held(ioc_id: int | None) -> dict[str, str]:
+    """Scarce sources not asked on the latest run; ``{}`` when none or not recorded."""
+    if ioc_id is None:
+        return {}
+    conn = get_db_connection()
+    try:
+        row = conn.execute('SELECT last_held FROM iocs WHERE id = ?', (ioc_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        conn.close()
+    if not row or not row["last_held"]:
+        return {}
+    try:
+        data = json.loads(row["last_held"])
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def set_last_opinions(ioc_id: int, opinions: int) -> None:

@@ -684,7 +684,7 @@ def test_enrich_ioc_concurrency_returns_expected_shape(monkeypatch, tmp_path):
 
     assert set(result.keys()) == {
         "ioc", "type", "modules", "final_score", "score_version", "degraded", "unavailable",
-        "opinions", "risk_tier", "classes",
+        "opinions", "risk_tier", "classes", "held",
     }
     assert result["opinions"] == 1 and result["risk_tier"] == "Medium" and result["classes"] == []
     assert result["degraded"] is False and result["unavailable"] == {}

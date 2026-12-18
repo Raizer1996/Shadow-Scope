@@ -213,7 +213,7 @@ async def _attach_summaries(results: list[dict[str, Any]]) -> list[dict[str, Any
     return enriched
 
 
-async def _enrich_one(ioc: str) -> dict[str, Any]:
+async def _enrich_one(ioc: str, *, deep: bool = False) -> dict[str, Any]:
     """Refang → detect type → run async enrichment. Raises HTTPException on unknown type."""
     refanged = defang_mod.refang(ioc)
     ioc_type = parser.detect_type(refanged)
@@ -223,6 +223,8 @@ async def _enrich_one(ioc: str) -> dict[str, Any]:
             detail=f"Unable to detect IOC type for value: {ioc!r}. "
                    "Supported types: ip, domain, url, hash, cve, asn, email.",
         )
+    if deep:
+        return await enrich.enrich_ioc_async(refanged, ioc_type, deep=True)
     return await enrich.enrich_ioc_async(refanged, ioc_type)
 
 
@@ -575,6 +577,8 @@ def _to_ui_shape(result: dict[str, Any], prev_score: int | None) -> dict[str, An
         "modules": modules_ui,
         "degraded": bool(result.get("degraded")),
         "unavailable": result.get("unavailable") or {},
+        # Scarce sources not asked, to save quota (source tiers).
+        "held": result.get("held") or {},
     }
     # Derived from the module set, so a result rebuilt from the cache (which
     # carries neither field) reads the same as a fresh one.
@@ -599,6 +603,10 @@ def _to_ui_shape(result: dict[str, Any], prev_score: int | None) -> dict[str, An
             shaped["degraded"] = bool(stored)
             shaped["unavailable"] = stored
             shaped["agreement"]["sources_unavailable"] = len(stored)
+        if "held" not in result and not result.get("allowlisted"):
+            # Rebuilt from the cache: what the latest run left out. An
+            # allowlisted indicator was not looked up at all.
+            shaped["held"] = database.get_last_held(ioc_id)
         listed = userlists.match(ioc, ioc_type)
         shaped["listed"] = (
             {"id": listed["id"], "list": listed["list"], "pattern": listed["pattern"], "note": listed["note"]}
@@ -863,6 +871,7 @@ async def ui_enrich(
     defang: bool = Query(False, description="Defang the returned ioc field"),
     summary: bool = Query(False, description="Attach llm_summary via local Ollama"),
     no_cache: bool = Query(False, description="Bypass the SQLite cache"),
+    deep: bool = Query(False, description="Ask the scarce sources too (VirusTotal, Censys)"),
 ) -> dict[str, Any]:
     """Enrich + reshape for the brutalist dashboard.
 
@@ -893,7 +902,9 @@ async def ui_enrich(
         if row and row[0] is not None:
             prev_score = int(row[0])
 
-    result = await enrich.enrich_ioc_async(refanged, ioc_type, no_cache=no_cache)
+    result = await enrich.enrich_ioc_async(
+        refanged, ioc_type, no_cache=no_cache, **({"deep": True} if deep else {}),
+    )
     if defang:
         result = _apply_output_defang(result, True)
     if summary:
@@ -913,6 +924,7 @@ async def ui_enrich_stream(
     ioc: str = Query(..., description="IOC value (auto-detected, refanged)"),
     defang: bool = Query(False, description="Defang the ioc field on the final event"),
     no_cache: bool = Query(False, description="Bypass the SQLite cache"),
+    deep: bool = Query(False, description="Ask the scarce sources too (VirusTotal, Censys)"),
 ) -> StreamingResponse:
     """Stream per-source enrichment events as Server-Sent Events.
 
@@ -957,7 +969,9 @@ async def ui_enrich_stream(
 
     async def _gen():
         try:
-            agen = enrich.enrich_ioc_stream(refanged, ioc_type, no_cache=no_cache)
+            agen = enrich.enrich_ioc_stream(
+                refanged, ioc_type, no_cache=no_cache, **({"deep": True} if deep else {}),
+            )
             async for ev in agen:
                 kind = ev.get("event")
                 if kind == "final":
@@ -1830,7 +1844,8 @@ async def ui_watch_check() -> dict[str, Any]:
     for row in rows:
         previous = row["checked_score"] if row["checked_score"] is not None else row["score"]
         try:
-            result = await enrich.enrich_ioc_async(row["value"], row["type"], no_cache=True)
+            # A re-check compares scores over time: ask every source.
+            result = await enrich.enrich_ioc_async(row["value"], row["type"], no_cache=True, deep=True)
         except Exception:  # never let one indicator abort the run
             degraded.append({"ioc": row["value"], "unavailable": {"enrich": "exception"}})
             continue
@@ -1857,9 +1872,10 @@ async def enrich_single(
         False,
         description="Attach an llm_summary field via local Ollama (optional)",
     ),
+    deep: bool = Query(False, description="Ask the scarce sources too (VirusTotal, Censys)"),
 ) -> dict[str, Any]:
     """Enrich a single IOC. Type is auto-detected and defanged input is refanged."""
-    result = await _enrich_one(ioc)
+    result = await _enrich_one(ioc, deep=deep)
     result = _apply_output_defang(result, defang)
     if summary:
         verdict = await asyncio.to_thread(llm_mod.summarize, result)

@@ -60,6 +60,25 @@ Per-source failures are **tri-state** (Nov 2026). A module still returns `None` 
 
 **Wait mode** (`--wait`, `enrich_ioc(..., wait=seconds)`). By default a request gives up on an empty bucket after 30 s and the source is reported `rate_limited`. With `wait`, `http.patience_ctx` lets each request queue for that long instead (`--wait` uses 900 s), a batch runs 4 indicators at a time (each queued request holds a worker thread, so an unbounded fan-out would park the pool behind VirusTotal and stall the free sources too), and an upstream 429 without `Retry-After` is retried after one refill interval rather than one second. The run finishes complete; its duration is set by the scarcest source, about a minute per four VirusTotal lookups. `on_progress(done, total, result)` reports each finished indicator.
 
+**Source tiers.** Sources are not equally cheap, so they are not all asked every time.
+
+| Tier | What | When it runs |
+|---|---|---|
+| 0 | local: the 24 h cache, the user's own blocklist, downloaded lists (Tor, Feodo, KEV) | always; a fresh cached answer is used whatever its source |
+| 1 | generous APIs: everything not named in `enrich.SCARCE_SOURCES` | always |
+| 2 | scarce: VirusTotal (4 a minute, 500 a day), Censys (monthly quota) | only when the answer can still matter, or on a deep lookup |
+
+`_build_enrich_tasks` wraps the scarce sources in a per-indicator `_SpendGate`; everything still runs in the one `gather` (and the one `as_completed` of the stream path). The gate keeps a running composite of what has answered and applies two rules:
+
+- **VirusTotal** (gives a score) waits for the free sources that give a score, at most `_JUDGE_GRACE_S` (5 s). If they already put the indicator in **Critical** it is not asked: the composite is monotone, so its answer could not change the tier. Otherwise it is asked as before.
+- **Censys** (describes, never scores) waits for every scoring source, VirusTotal included, and is asked only for an IP that scores **Medium or higher**: its 250 lookups a month go to hosts somebody will investigate.
+
+A source left out is listed under `held: {source: reason}` on the result, stored in `iocs.last_held` so cached views agree, and sent as `held` on the stream's `skipped` event. It is not a failure: the result is not `degraded` and the score is written to history. `deep=True` (`--deep`, MCP `deep`, REST `?deep=true`, the dashboard's "ask them" button) and `SPEND_POLICY=full` ask everything. Watchlist re-checks always run deep, so a score is never compared against a run that asked fewer sources.
+
+Cost: VirusTotal starts after the free sources instead of beside them, so a lookup that needs it takes about one VirusTotal round-trip longer. Within Critical the number can be lower than a full run would give (a VirusTotal hit can add the corroboration bonus); the tier is the same.
+
+In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free tokens serves whoever arrives first, and with the gate an indicator arrives only when its free sources are done. So a scarce request goes to the limiter only after every indicator of a higher rank has decided (asked, cached, held or finished).
+
 **HTTP layer unification.** As of #61 + #65 every enrichment module — all 24 of them — issues outbound requests through `ioc_tool/core/http.py` rather than calling `requests.get` / `requests.post` directly. The helper centralises: per-source token-bucket rate limiting (see `core/ratelimit._DEFAULT_BUCKETS`), the 429 ledger that drives the VT→OTX failover above, request-time logging, and uniform timeout / retry semantics. Any new module **must** route through `core.http`; direct `requests` usage is now a review smell.
 
 ## Module map
@@ -267,6 +286,7 @@ All secrets in `.env` (gitignored). Template: `ioc_tool/.env.example` (also ship
 | `RETENTION_DAYS` | Per-(ioc, source) row age cap before the in-process janitor prunes (default 90 d). |
 | `AUTO_PRUNE` | `0` disables the in-process janitor entirely. |
 | `WATCHLIST_DOMAINS`, `ALLOWLIST_CIDRS`, `ALLOWLIST_DOMAINS` | Heuristics / pre-enrichment filters; see comments in `.env.example`. |
+| `SPEND_POLICY` | `staged` (default): scarce sources (VirusTotal, Censys) are asked only when their answer can still matter; see Source tiers. `full` asks every source every time. |
 | `WATCHLIST_BUILTIN` | Default on. `0` turns off the built-in brand list of the look-alike check (`heuristics._BUILTIN_BRANDS`). |
 
 ## Conventions
@@ -303,12 +323,12 @@ All secrets in `.env` (gitignored). Template: `ioc_tool/.env.example` (also ship
 |--------|------|---------|
 | GET    | `/` | Service info — version + endpoint list |
 | GET    | `/health` | Liveness probe — always public, returns `{"status": "ok"}` |
-| GET    | `/enrich?ioc=<value>[&defang=true]` | Enrich a single IOC (auto-detected, refanged) |
+| GET    | `/enrich?ioc=<value>[&defang=true][&deep=true]` | Enrich a single IOC (auto-detected, refanged). `deep` asks the scarce sources too |
 | POST   | `/enrich/bulk` | Body `{"iocs": [...]}` — enrich every IOC concurrently via `asyncio.gather` |
 | POST   | `/extract` | Body `{"text": "..."}` — pull IOCs from a text blob, then enrich each |
 | GET    | `/show?ioc=<value>[&defang=true]` | Return cached enrichment without refetching — 404 if not in cache |
 | GET    | `/sources` | Map of `source_name → bool` indicating whether the API key is set. **Never returns key values.** |
-| GET    | `/api/ui/enrich/stream?ioc=<v>[&defang&no_cache]` | SSE stream of per-source progress for one IOC. Events: `meta` (`{ioc, type, pending}`) once at start; `module` (`{name, entry}`) as each source resolves via `asyncio.as_completed`; `skipped` (`{name}`) when a source returns `None` (no data / API key missing); `final` (the same UI-shaped payload `/api/ui/enrich` returns). `module` + `skipped` counts sum to `pending` so the dashboard's landed/total counter doesn't stall on soft-fail sources. Same auth + `?defang` semantics as the blocking endpoint. |
+| GET    | `/api/ui/enrich/stream?ioc=<v>[&defang&no_cache&deep]` | SSE stream of per-source progress for one IOC. Events: `meta` (`{ioc, type, pending}`) once at start; `module` (`{name, entry}`) as each source resolves via `asyncio.as_completed`; `skipped` (`{name}`) when a source returns `None` (no data / API key missing), with `reason` when it did not answer and `held` when it was not asked to save quota; `final` (the same UI-shaped payload `/api/ui/enrich` returns). `module` + `skipped` counts sum to `pending` so the dashboard's landed/total counter doesn't stall on soft-fail sources. Same auth + `?defang` semantics as the blocking endpoint. |
 | GET    | `/api/ui/recent?limit=N` | Newest cached IOCs (default 8, max 50) reshaped for the dashboard's recent strip. Reads `iocs` desc by `last_seen`, rebuilds modules from cache — no API spend. Empty list when the workspace has never been enriched. |
 | GET    | `/api/ui/pivot?kind=<kind>&value=<v>[&limit=N&exclude=<ioc>]` | Cache-wide related-IOC lookup. `kind`: `tag` / `malware` / `family` / `registrar` / `ioc` / `any`. Substring scan over persisted JSON; quoted-literal match for known string-field kinds avoids false positives (`"emotet"` won't match `emotetable`). Powers the dashboard's PivotPanel "RELATED" groups. |
 | GET    | `/api/ui/related?ioc=<v>[&limit=N]` | Related indicators for one cached IOC, grouped by what they share (case, malware family, network, registered domain, hosts named in its DNS / rDNS / PDNS data, certificate subdomains, tags, registrar). Cache-only (`core/related.py`); items carry `cached` true/false. Powers the dashboard's RELATED panel. |

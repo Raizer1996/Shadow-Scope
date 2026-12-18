@@ -243,6 +243,12 @@ python3 -m ioc_tool.main enrich -f iocs.txt --wait
 
 VirusTotal's free tier allows 4 lookups a minute. A batch spends them on hashes and URLs first, then IPs, then bare domains; whatever does not fit comes back marked `rate_limited` (run again later: answered sources are cached, only the missing ones are fetched). `--wait` queues for them instead and finishes complete, at about a minute per four VirusTotal lookups.
 
+Scarce sources are asked only when it can change the answer: VirusTotal is skipped when the free sources already put an indicator in Critical, and Censys (monthly quota) is asked only for an IP that scores Medium or higher. The result lists what was left out (`held`, "Not asked" in the table and the dashboard). `--deep` asks everything for one run; `SPEND_POLICY=full` does so always.
+
+```bash
+python3 -m ioc_tool.main enrich 8.8.8.8 --deep
+```
+
 **Sandbox analyze a file or URL** (file vs URL auto-detected)
 
 ```bash

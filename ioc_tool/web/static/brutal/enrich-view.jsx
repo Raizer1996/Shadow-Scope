@@ -134,7 +134,7 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
     <section className="sources-block">
           <div className="sec-head">
             <span className="sec-title glitch" data-text="SOURCE ATTRIBUTION">SOURCE ATTRIBUTION</span>
-            <span className="sec-meta">{modules.length} answered{Object.keys(ioc.unavailable || {}).length > 0 ? ` · ${Object.keys(ioc.unavailable).length} unavailable` : ""} · ordered by score</span>
+            <span className="sec-meta">{modules.length} answered{Object.keys(ioc.unavailable || {}).length > 0 ? ` · ${Object.keys(ioc.unavailable).length} unavailable` : ""}{Object.keys(ioc.held || {}).length > 0 ? ` · ${Object.keys(ioc.held).length} not asked` : ""} · ordered by score</span>
             <span className="sec-meta dim">click row → toggle inclusion</span>
           </div>
           <SourceTable
@@ -226,6 +226,21 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
                             title="Re-run this IOC. Sources that already answered come from the 24 h cache (no quota spent); only the ones that failed are fetched again."
                             style={{ marginLeft: 10, padding: "1px 8px", background: "transparent", color: "var(--med)", border: "1px solid var(--med)", font: "inherit", cursor: enriching ? "wait" : "pointer" }}>
                       {enriching ? "retrying…" : "↻ retry failed sources"}
+                    </button>
+                  )}
+                </div>
+              )}
+              {Object.keys(ioc.held || {}).length > 0 && (
+                <div className="chip dim" style={{ display: "block", lineHeight: 1.5 }}
+                     title="Sources with a small quota are asked only when their answer can still matter. Not asked is not the same as no hit.">
+                  <b>NOT ASKED</b> · to save quota:{" "}
+                  {Object.entries(ioc.held).map(([k, v]) => `${k} (${String(v)})`).join(", ")}
+                  {onEnrich && (
+                    <button type="button" disabled={!!enriching}
+                            onClick={() => onEnrich(ioc.ioc, { deep: true })}
+                            title="Re-run this IOC and ask every source. Sources that already answered come from the 24 h cache."
+                            style={{ marginLeft: 10, padding: "1px 8px", background: "transparent", color: "inherit", border: "1px solid currentColor", font: "inherit", cursor: enriching ? "wait" : "pointer" }}>
+                      {enriching ? "asking…" : "ask them"}
                     </button>
                   )}
                 </div>
@@ -401,7 +416,9 @@ function SpiderChart({ ioc, sev, disabledSources = new Set() }) {
       // a 0-score axis with a distinctive marker.
       const missed = !mod;
       const down = missed && !!(ioc.unavailable || {})[name];
-      return [name, mod || { score: 0, data: {}, missed: true, down }, missed];
+      // held = a scarce source that was not asked (source tiers): not a "no hit".
+      const held = missed && !!(ioc.held || {})[name];
+      return [name, mod || { score: 0, data: {}, missed: true, down, held }, missed];
     });
   } else {
     entries = Object.entries(ioc.modules)
@@ -608,7 +625,7 @@ function SpiderChart({ ioc, sev, disabledSources = new Set() }) {
               <text x={labelP.x} y={labelP.y + dy + 6}
                 fill={m.down ? "var(--med)" : missed ? "#5a5a5a" : sevOf(m.score).fg}
                 fontFamily="JetBrains Mono" fontSize="11" fontWeight="800" textAnchor={anchor}>
-                {m.down ? "n/a" : missed ? "no hit" : String(m.score).padStart(2, "0")}
+                {m.down ? "n/a" : m.held ? "not asked" : missed ? "no hit" : String(m.score).padStart(2, "0")}
               </text>
             </g>
           );

@@ -177,9 +177,12 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const onEnrich = (text) => {
+  // ``opts.deep`` asks the scarce sources too (the "ask them" button on a
+  // result that lists sources not asked).
+  const onEnrich = (text, opts) => {
     const value = text.trim();
     if (!value) return;
+    const deep = !!(opts && opts.deep);
     setEnriching(true);
     setTab("enrich");
 
@@ -240,7 +243,7 @@ function App() {
     }
 
     const fetchPromise = useStream
-      ? window.shadowscopeFetchStream(value, { defang }, {
+      ? window.shadowscopeFetchStream(value, { defang, deep }, {
           onMeta: (m) => {
             pendingMeta = m;
             setStreamProgress({ pending: m.pending || null });
@@ -280,7 +283,7 @@ function App() {
             });
           },
         })
-      : window.shadowscopeFetch(value, { defang, summary: llm });
+      : window.shadowscopeFetch(value, { defang, summary: llm, deep });
 
     fetchPromise
       .then((record) => {

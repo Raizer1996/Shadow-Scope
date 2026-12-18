@@ -112,6 +112,11 @@ def _compact_modules(modules: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _deep_opt(deep: bool) -> dict[str, Any]:
+    """Passed on only when asked for, so a plain call is unchanged."""
+    return {"deep": True} if deep else {}
+
+
 def _shape(result: dict[str, Any], *, defang_output: bool, verbose: bool = False) -> dict[str, Any]:
     """Add the tier label, compact the modules unless ``verbose``, optionally defang ``ioc``."""
     out = dict(result)
@@ -134,6 +139,7 @@ async def enrich_ioc(
     summary: bool = False,
     defang_output: bool = False,
     verbose: bool = False,
+    deep: bool = False,
 ) -> dict[str, Any]:
     """Enrich one IOC (IP / domain / URL / hash / CVE / ASN) across every applicable source.
 
@@ -141,6 +147,9 @@ async def enrich_ioc(
     When the result says ``degraded: true``, call this again **without** ``no_cache``:
     sources that answered are served from the 24 h cache and only the ones listed in
     ``unavailable`` are fetched again.
+    ``held`` lists scarce sources that were **not asked**, to save quota: VirusTotal when
+    the free sources already say Critical, Censys for an IP below Medium. Their absence
+    is not a "no hit". ``deep=true`` asks them too.
     ``verbose=true`` swaps each source's one-line ``detail`` for its raw provider ``data``
     (can be >100 KB for an IP). ``summary=true`` appends an ``llm_summary`` verdict from
     local Ollama when reachable. ``defang_output=true`` defangs the returned ``ioc``.
@@ -149,7 +158,7 @@ async def enrich_ioc(
     if isinstance(classified, dict):
         return classified
     value, ioc_type = classified
-    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache)
+    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache, **_deep_opt(deep))
     if summary:
         verdict = await asyncio.to_thread(llm.summarize, result)
         if verdict:
@@ -163,10 +172,13 @@ async def enrich_many(
     no_cache: bool = False,
     defang_output: bool = False,
     verbose: bool = False,
+    deep: bool = False,
 ) -> dict[str, Any]:
     """Enrich up to 50 IOCs concurrently. Returns ``{results: [...], skipped: [{ioc, reason}]}``.
 
     Results are compact (per-source ``{score, detail}``) unless ``verbose=true``.
+    Scarce quota (VirusTotal: 4 a minute) goes to hashes and URLs first, then IPs, then
+    domains. ``deep=true`` asks the scarce sources for every indicator (see ``enrich_ioc``).
     """
     if len(iocs) > _MAX_BULK:
         return {"error": f"too many IOCs ({len(iocs)}); max {_MAX_BULK} per call"}
@@ -182,7 +194,7 @@ async def enrich_many(
             continue
         seen.add(classified)
         typed.append(classified)
-    results = await enrich.enrich_many_async(typed, no_cache=no_cache) if typed else []
+    results = await enrich.enrich_many_async(typed, no_cache=no_cache, **_deep_opt(deep)) if typed else []
     return {
         "results": [_shape(r, defang_output=defang_output, verbose=verbose) for r in results],
         "skipped": skipped,
@@ -196,6 +208,7 @@ async def extract_and_enrich(
     no_cache: bool = False,
     defang_output: bool = False,
     verbose: bool = False,
+    deep: bool = False,
 ) -> dict[str, Any]:
     """Pull IOCs out of free text (log lines, a report, an email) and optionally enrich them.
 
@@ -209,7 +222,7 @@ async def extract_and_enrich(
         return out
     flat = [v for t, vals in found.items() if t in _SUPPORTED_TYPES for v in vals]
     bulk = await enrich_many(
-        flat[:_MAX_BULK], no_cache=no_cache, defang_output=defang_output, verbose=verbose
+        flat[:_MAX_BULK], no_cache=no_cache, defang_output=defang_output, verbose=verbose, deep=deep
     )
     out.update(bulk)
     if len(flat) > _MAX_BULK:
@@ -251,6 +264,8 @@ def show_cached(ioc: str) -> dict[str, Any]:
         "final_score": last_score,
         "risk_tier": score.risk_tier(last_score, opinions),
         "opinions": opinions,
+        # Scarce sources not asked on the latest run: absent, but not a "no hit".
+        "held": database.get_last_held(ioc_id),
         "first_seen": row["first_seen"] if row else None,
         "last_seen": row["last_seen"] if row else None,
         "sources": {r["source"]: {"score": r["score"], "fetched_at": r["ts"]} for r in sources},

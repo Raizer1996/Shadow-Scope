@@ -7,6 +7,19 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Source tiers.** Scarce sources are asked only when the answer can
+  still matter. VirusTotal (4 a minute, 500 a day) waits for the free
+  sources and is skipped when they already put the indicator in
+  Critical. Censys (monthly quota) is asked only for an IP that scores
+  Medium or higher. A fresh cached answer is always used. What was left
+  out is listed under `held` on the result (CLI note, MCP, REST, report,
+  a "NOT ASKED" chip and radar label on the dashboard) and is not
+  counted as a failure. `--deep` / `deep=true` / the dashboard's
+  "ask them" button ask everything for one lookup; `SPEND_POLICY=full`
+  does so always. Watchlist re-checks always ask everything.
+  Trade-offs: a lookup that needs VirusTotal takes about one round-trip
+  longer, and a score inside Critical can be lower than a full run
+  would give (same tier).
 - **Spend order.** VirusTotal's free tier is 4 lookups a minute, and a
   batch used to hand them to whichever indicator came first. A batch now
   starts hashes and URLs first, then IPs, e-mail addresses and bare

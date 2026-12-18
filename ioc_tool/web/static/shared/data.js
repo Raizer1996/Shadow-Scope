@@ -216,6 +216,7 @@ window.shadowscopeFetch = async function (ioc, opts) {
   if (opts.defang)   params.set("defang", "true");
   if (opts.summary)  params.set("summary", "true");
   if (opts.no_cache) params.set("no_cache", "true");
+  if (opts.deep)     params.set("deep", "true");
   const headers = {};
   try {
     const tok = sessionStorage.getItem("ss_api_token");
@@ -249,6 +250,7 @@ window.shadowscopeFetchStream = async function (ioc, opts, handlers) {
   const params = new URLSearchParams({ ioc: String(ioc).trim() });
   if (opts.defang)   params.set("defang", "true");
   if (opts.no_cache) params.set("no_cache", "true");
+  if (opts.deep)     params.set("deep", "true");
   const headers = { "Accept": "text/event-stream" };
   try {
     const tok = sessionStorage.getItem("ss_api_token");

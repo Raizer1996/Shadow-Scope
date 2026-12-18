@@ -666,6 +666,9 @@ def handle_enrich(args: argparse.Namespace) -> None:
     wait = enrich.DEFAULT_WAIT_S if getattr(args, 'wait', False) else None
     # Passed on only when asked for, so the plain call is unchanged.
     wait_opt: dict[str, Any] = {'wait': wait} if wait else {}
+    if getattr(args, 'deep', False):
+        wait_opt['deep'] = True
+    deep_opt: dict[str, Any] = {'deep': True} if getattr(args, 'deep', False) else {}
     machine_readable = want_json or want_csv or want_stix or want_md
     msg_console = err_console if machine_readable else console
 
@@ -767,12 +770,14 @@ def handle_enrich(args: argparse.Namespace) -> None:
                             f"[bold green]Enriching {of} IOCs, waiting for rate-limited sources: "
                             f"{done}/{of} done[/bold green]"
                         )
-                    results = enrich.enrich_many(typed_iocs, no_cache=no_cache, wait=wait, on_progress=_progress)
+                    results = enrich.enrich_many(
+                        typed_iocs, no_cache=no_cache, wait=wait, on_progress=_progress, **deep_opt,
+                    )
             else:
                 with console.status(
                     f"[bold green]Enriching {total} IOCs in parallel...[/bold green]"
                 ):
-                    results = enrich.enrich_many(typed_iocs, no_cache=no_cache)
+                    results = enrich.enrich_many(typed_iocs, no_cache=no_cache, **deep_opt)
 
     if not results:
         return
@@ -857,6 +862,9 @@ def handle_enrich(args: argparse.Namespace) -> None:
                 "[dim]Some sources were rate-limited. Run again to fetch only what is missing "
                 "(the rest is cached), or add --wait to queue for them.[/dim]"
             )
+        held_note = _held_note(results)
+        if held_note:
+            console.print(f"[dim]{held_note}[/dim]")
         if want_summary:
             for idx, res in enumerate(results):
                 verdict = summaries.get(idx)
@@ -1533,7 +1541,9 @@ def handle_watch(args: argparse.Namespace) -> None:
         ioc_type = row['type']
         prev = row.get('last_score')
         try:
-            result = enrich.enrich_ioc(value, ioc_type, no_cache=True)
+            # A re-check compares scores over time: ask every source, so a
+            # scarce one that was asked last time is not missing this time.
+            result = enrich.enrich_ioc(value, ioc_type, no_cache=True, deep=True)
         except Exception as exc:
             err_console.print(f"[red]watch: {value} crashed — {exc}[/red]")
             continue
@@ -1714,6 +1724,33 @@ def interactive_mode() -> None:
 # ---------------------------------------------------------------------------
 
 
+_DEEP_HELP = (
+    'Ask the scarce sources too (VirusTotal, Censys) whatever the free ones said. By default '
+    'VirusTotal is skipped when the free sources already put the indicator in Critical, and '
+    'Censys is asked only for an IP that scores Medium or higher.'
+)
+
+
+def _held_note(results: list[dict[str, Any]]) -> str | None:
+    """One line on scarce sources that were not asked, or ``None`` when all were."""
+    if len(results) == 1:
+        held = results[0].get('held') or {}
+        if not held:
+            return None
+        parts = ', '.join(f"{name} ({reason})" for name, reason in held.items())
+        return f"Not asked, to save quota: {parts}. Add --deep to ask every source."
+    counts: dict[str, int] = {}
+    for res in results:
+        for name in res.get('held') or {}:
+            counts[name] = counts.get(name, 0) + 1
+    if not counts:
+        return None
+    parts = ', '.join(
+        f"{name} for {n} indicator{'s' if n != 1 else ''}" for name, n in sorted(counts.items())
+    )
+    return f"Not asked, to save quota: {parts}. Add --deep to ask every source."
+
+
 _WAIT_HELP = (
     'Queue for rate-limited sources instead of giving up after 30 s, so results come back '
     'complete rather than degraded. A batch then runs 4 indicators at a time; expect about '
@@ -1761,6 +1798,12 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=False,
         help=_WAIT_HELP,
+    )
+    parser_arg.add_argument(
+        '--deep',
+        action='store_true',
+        default=False,
+        help=_DEEP_HELP,
     )
     subparsers = parser_arg.add_subparsers(dest='command', metavar='<command>')
 
@@ -1830,6 +1873,12 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=argparse.SUPPRESS,
         help=_WAIT_HELP,
+    )
+    p_enrich.add_argument(
+        '--deep',
+        action='store_true',
+        default=argparse.SUPPRESS,
+        help=_DEEP_HELP,
     )
     p_enrich.add_argument(
         '--webhook',
