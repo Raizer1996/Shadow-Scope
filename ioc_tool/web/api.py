@@ -1041,8 +1041,6 @@ def ui_recent(
     ``enriched_at`` is the IOC's ``last_seen`` timestamp so the "enriched
     Xm ago" relative-time chip reflects real cache age, not page load.
     """
-    from ..core import score as score_mod
-
     database.init_db()
     rows = database.get_recent_iocs(limit)
     out: list[dict[str, Any]] = []
@@ -1100,8 +1098,6 @@ def ui_pivot(
             status_code=400,
             detail=f"Invalid kind {kind!r}. Allowed: {sorted(allowed)}",
         )
-
-    from ..core import score as score_mod
 
     database.init_db()
     rows = database.find_iocs_by_field(
