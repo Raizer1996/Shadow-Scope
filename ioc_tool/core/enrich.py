@@ -37,6 +37,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 from ..modules import (
     abstract_api,
@@ -575,6 +576,86 @@ async def enrich_ioc_async(
 _CONTEXT_MODULES = frozenset({"Shodan", "IPinfo", "Censys", "rDNS", "PDNS", "ASN", "crt.sh", "Allowlist"})
 
 
+def _url_host_floor_enabled() -> bool:
+    """``URL_HOST_FLOOR=0`` turns the host lookup for URLs off (default on)."""
+    return os.getenv("URL_HOST_FLOOR", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+async def _with_url_host(result: dict, ioc_id: int) -> dict:
+    """A URL never scores below its host.
+
+    Reputation mostly exists for hosts: a phishing URL minted an hour ago is
+    unknown everywhere while its domain is already listed. The host is
+    enriched (and cached) as an indicator in its own right and its composite
+    is carried into the URL's result as the ``Host`` module; the URL's final
+    score becomes the higher of the two. The host's sources are not copied
+    in, so nothing is counted twice.
+
+    An allowlisted or internal host contributes nothing. If the host lookup
+    was degraded, so is the URL's result: its floor may be understated, and
+    the score is not written to history.
+
+    Expects a result finalised with ``defer_score=True`` and writes the
+    score exactly once, whichever way it returns.
+    """
+    result = dict(result)
+    own_ok = bool(result.pop('_score_ok', False))
+
+    def keep_own() -> dict:
+        if own_ok:
+            with contextlib.suppress(Exception):
+                database.update_last_score(
+                    ioc_id, int(result.get('final_score') or 0), score.SCORE_VERSION,
+                )
+        return result
+
+    if result.get('allowlisted') or not _url_host_floor_enabled():
+        return keep_own()
+    host = ((result.get('modules', {}).get('URL') or {}).get('data') or {}).get('host')
+    if not host:
+        try:
+            host = urlparse(str(result.get('ioc') or '')).hostname
+        except ValueError:
+            host = None
+    if not host:
+        return keep_own()
+    host = str(host).lower().rstrip('.')
+    host_type = parser.detect_type(host)
+    if host_type not in ('ip', 'domain'):
+        return keep_own()
+    try:
+        host_result = await _enrich_ioc_inner(host, host_type)
+    except Exception:  # noqa: BLE001 - the URL's own analysis still stands
+        return keep_own()
+    host_score = int(host_result.get('final_score') or 0)
+    modules = dict(result.get('modules') or {})
+    modules['Host'] = {
+        'score': host_score,
+        'data': {
+            'host': host,
+            'type': host_type,
+            'tier': score.risk_tier(host_score),
+            'allowlisted': bool(host_result.get('allowlisted')),
+            'degraded': bool(host_result.get('degraded')),
+        },
+    }
+    final_score = max(int(result.get('final_score') or 0), host_score)
+    unavailable = {**(host_result.get('unavailable') or {}), **(result.get('unavailable') or {})}
+    if own_ok and not host_result.get('degraded'):
+        with contextlib.suppress(Exception):
+            database.update_last_score(ioc_id, final_score, score.SCORE_VERSION)
+    with contextlib.suppress(Exception):
+        database.set_last_unavailable(ioc_id, unavailable)
+    return {
+        **result,
+        'modules': modules,
+        'final_score': final_score,
+        'via_host': host,
+        'degraded': bool(unavailable),
+        'unavailable': unavailable,
+    }
+
+
 async def _with_email_domain(result: dict, ioc_id: int) -> dict:
     """Fold the reputation of an e-mail address's domain into its result.
 
@@ -647,9 +728,13 @@ async def _enrich_ioc_inner(value: str, ioc_type: str) -> dict:
         return await _with_email_domain(_finalize_enrich(
             value, ioc_type, ioc_id, results, scores, planned_sources, unavailable=unavailable,
         ), ioc_id)
-    return _finalize_enrich(
-        value, ioc_type, ioc_id, results, scores, planned_sources, unavailable=unavailable,
+    final = _finalize_enrich(
+        value, ioc_type, ioc_id, results, scores, planned_sources,
+        unavailable=unavailable, defer_score=ioc_type == 'url',
     )
+    if ioc_type == 'url':
+        return await _with_url_host(final, ioc_id)
+    return final
 
 
 def _build_enrich_tasks(
@@ -953,8 +1038,15 @@ def _finalize_enrich(
     scores: list[tuple[str, int]],
     planned_sources: set[str],
     unavailable: list[Unavailable] | None = None,
+    *,
+    defer_score: bool = False,
 ) -> dict:
     """Apply VT→OTX failover + heuristics + composite score; return final shape.
+
+    ``defer_score=True`` leaves ``last_score`` / ``score_history`` unwritten
+    and reports under the private ``_score_ok`` key whether it may be
+    written; the caller (``_with_url_host``) writes the final value once, so
+    history never records an intermediate score.
 
     ``unavailable`` lists sources that never answered (see :class:`Unavailable`).
     They surface as ``degraded: true`` + ``unavailable: {name: reason}`` on the
@@ -1033,10 +1125,10 @@ def _finalize_enrich(
     opinion_missing = any(u.contributes for u in unavailable)
     with contextlib.suppress(Exception):
         database.set_last_unavailable(ioc_id, {u.display_name: u.reason for u in unavailable})
-    if not opinion_missing:
+    if not opinion_missing and not defer_score:
         with contextlib.suppress(Exception):
             database.update_last_score(ioc_id, final_score, score.SCORE_VERSION)
-    return {
+    shaped: dict[str, Any] = {
         'ioc': value,
         'type': ioc_type,
         'modules': results,
@@ -1045,6 +1137,9 @@ def _finalize_enrich(
         'degraded': bool(unavailable),
         'unavailable': {u.display_name: u.reason for u in unavailable},
     }
+    if defer_score:
+        shaped['_score_ok'] = not opinion_missing
+    return shaped
 
 
 async def enrich_ioc_stream(
@@ -1143,10 +1238,13 @@ async def enrich_ioc_stream(
                     f.cancel()
 
         shaped = _finalize_enrich(
-            value, ioc_type, ioc_id, results, scores, planned_sources, unavailable=unavailable,
+            value, ioc_type, ioc_id, results, scores, planned_sources,
+            unavailable=unavailable, defer_score=ioc_type == 'url',
         )
         if ioc_type == 'email':
             shaped = await _with_email_domain(shaped, ioc_id)
+        elif ioc_type == 'url':
+            shaped = await _with_url_host(shaped, ioc_id)
         yield {'event': 'final', 'result': shaped}
     finally:
         http.rate_limited_ctx.reset(ledger_token)

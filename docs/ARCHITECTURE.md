@@ -141,13 +141,14 @@ Per-source raw scores → weighted → **strongest signal + corroboration** → 
 | IPQS       | `fraud_score` (already 0–100) |
 | Tor        | `100` if on exit-node list else `0` |
 | WHOIS age  | `<30d → 90`, `30–180d → 60`, `>180d → 10`, unknown → `50`. Offset-aware and naive dates both accepted (naive assumed UTC) |
-| URLhaus    | `95` if online hit, `70` if offline hit, `80` otherwise hit, `0` if no data |
+| URLhaus    | weighed by how current the report is. **URL lookup:** online → `95`; offline and reported within 90 days (or undated) → `70`; offline and older → `50`; other hit → `80`. **Host lookup** (lists every URL ever reported on the host): any URL still online → `95`; host itself on Spamhaus DBL / SURBL (not `abused_legit_*`) → `80`; newest report within 90 days → `70`, within a year → `45`, older → `25`; hit with nothing dated → `50`. No data → `0` |
 | ThreatFox  | hit & `confidence_level >= 75 → 95`, `>= 50 → 80`, other hit → `60`, no data → `0` |
 | MalwareBazaar | `95` on any hit (sample known to abuse.ch), `0` if no data |
 | YARAify    | Malpedia family rule → `90`; non-`PUA.` ClamAV signature → `85`; YARA rule named as malware → `80`; only `PUA.` signatures → `40`; only generic YARA rules → `20`; known but nothing matched → `0` |
 | URL / Email | structure flags from `core/urlinfo.py`: strongest flag + 5 per extra flag, capped at `70` (weight `0.5`). An e-mail address not on a free mailbox provider also carries its domain's sources; context-only sources never feed that composite |
 | GreyNoise  | `malicious=90`, `benign/riot=0`, `unknown=0`, none=`0` |
-| OTX        | gated on strength: `reputation < -2` or a named adversary → `90`; `reputation < 0` with ≥3 pulses → `75`, ≥1 pulse → `50`; pulse count alone caps at `35` (≥10), `25` (≥3), `10` (≥1); curator `false_positive` → `0` |
+| OTX        | reputation first, pulses as a soft vote. OTX calls it benign (`false_positive`, or `validation` lists `whitelist` / `false_positive`) → `0`. Only OTX's own `reputation` is strong: `< -2` → `90`; `< 0` with ≥3 pulses → `75`, ≥1 pulse → `50`, none → `25`. Otherwise pulses stay at Low after weighting and never corroborate: ≥3 pulses with one naming an adversary or malware family → `50`; ≥10 → `35`; ≥3 or any attributed pulse → `25`; ≥1 → `10`. A host on a popularity list (`majestic`, `alexa`, `akamai`, `ad_network`) is capped at `10`. Pulses and their free-text `adversary` field are written by anyone, so they are not treated as attribution |
+| Host       | URLs only: the composite of the URL's host (domain or IP), enriched and cached as its own indicator and carried in at weight `1.0`. The URL's final score is `max(own, host)`; the host's sources are not copied in. An allowlisted host contributes `0`; a degraded host lookup marks the URL degraded and the score is not written to history. `URL_HOST_FLOOR=0` turns it off |
 | URLscan    | any result with malicious verdict → `90`; history exists, no malicious verdict → `30`; `total == 0` or no data → `0` |
 | Shodan     | `0` (informational only — tags/ports/vulns shown but not scored) |
 | IPinfo     | `0` (informational only — ASN/org/geo shown) |
@@ -231,6 +232,7 @@ All secrets in `.env` (gitignored). Template: `ioc_tool/.env.example` (also ship
 | `RATELIMIT_<SOURCE>` / `RATELIMIT_<SOURCE>_DISABLE` | Per-source overrides for any bucket in `_DEFAULT_BUCKETS` (vt, otx, pdns, …). Format mirrors `RATELIMIT_WEBHOOK`. |
 | `SHADOWSCOPE_FAILOVER_DISABLE` | `1` disables the VT→OTX failover described above. |
 | `CACHE_TTL_HOURS` | Refetch threshold (default 24 h, float ok). |
+| `URL_HOST_FLOOR` | `0` stops a URL lookup from also enriching the URL's host (default on: a URL never scores below its host). |
 | `RETENTION_DAYS` | Per-(ioc, source) row age cap before the in-process janitor prunes (default 90 d). |
 | `AUTO_PRUNE` | `0` disables the in-process janitor entirely. |
 | `WATCHLIST_DOMAINS`, `ALLOWLIST_CIDRS`, `ALLOWLIST_DOMAINS` | Heuristics / pre-enrichment filters; see comments in `.env.example`. |

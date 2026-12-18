@@ -19,6 +19,7 @@ SOURCE_WEIGHTS: dict[str, float] = {
     # Tier 1 — ground truth
     "KEV":           1.0,    # CISA Known Exploited Vulnerabilities
     "Blocklist":     1.0,    # the user's own blocklist (core/userlists.py)
+    "Host":          1.0,    # a URL's host, already a composite: carried over as is
     "Feodo":         1.0,    # abuse.ch botnet C2 IP blocklist
     "SSLBL":         1.0,    # abuse.ch malicious-cert blocklist
     "MalwareBazaar": 0.95,
@@ -130,22 +131,98 @@ def calculate_whois_score(creation_date):
     else:
         return 10
 
+URLHAUS_RECENT_DAYS = 90
+URLHAUS_STALE_DAYS = 365
+
+
+def _urlhaus_age_days(stamp) -> int | None:
+    """Days since a URLhaus timestamp (``2023-09-26 10:46:05 UTC``), or ``None``."""
+    if not isinstance(stamp, str) or not stamp.strip():
+        return None
+    text = stamp.strip().removesuffix("UTC").strip()
+    try:
+        when = datetime.strptime(text, '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        try:
+            when = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0, (datetime.now(timezone.utc) - when).days)
+
+
+def _urlhaus_blocklisted(blacklists) -> bool:
+    """True when Spamhaus DBL or SURBL lists the host as bad in its own right.
+
+    ``abused_legit_*`` is the DBL saying the opposite: a legitimate site
+    that was abused, which is not a reason to raise the score.
+    """
+    if not isinstance(blacklists, dict):
+        return False
+    for verdict in blacklists.values():
+        text = str(verdict or "").strip().lower()
+        if text and text != "not listed" and not text.startswith("abused_legit"):
+            return True
+    return False
+
+
+def _urlhaus_host_score(data: dict, urls: list) -> int:
+    """Score a host lookup from what its URLs are doing *now*.
+
+    A host record lists every URL ever reported on that host. One dead URL
+    from three years ago on a shared or since-cleaned host used to score 80
+    (Critical together with any second source); a host serving malware today
+    scored the same. Recency separates them:
+
+    - any URL still online                         -> 95
+    - host itself on Spamhaus DBL / SURBL          -> 80
+    - newest report within 90 days                 -> 70
+    - newest report within a year                  -> 45
+    - older                                        -> 25
+    - hit with no dated URL to judge               -> 50
+    """
+    entries = [u for u in urls if isinstance(u, dict)]
+    if any(u.get('url_status') == 'online' for u in entries):
+        return 95
+    if _urlhaus_blocklisted(data.get('blacklists')):
+        return 80
+    ages = [a for a in (_urlhaus_age_days(u.get('date_added')) for u in entries) if a is not None]
+    if not ages:
+        return 50
+    newest = min(ages)
+    if newest <= URLHAUS_RECENT_DAYS:
+        return 70
+    if newest <= URLHAUS_STALE_DAYS:
+        return 45
+    return 25
+
+
 def calculate_urlhaus_score(data):
     """
-    URLhaus presence = strong malicious signal.
+    URLhaus presence = strong malicious signal, weighed by how current it is.
+
+    URL lookup (``url_status`` at the top level):
 
     - None / no data -> 0
-    - Hit with url_status='online' -> 95
-    - Hit with url_status='offline' -> 70
-    - Otherwise hit -> 80
+    - online -> 95
+    - offline, reported within 90 days or undated -> 70
+    - offline, older -> 50
+    - any other hit -> 80
+
+    Host lookup (a ``urls`` list): see :func:`_urlhaus_host_score`.
     """
     if not data:
         return 0
+    urls = data.get('urls')
+    if isinstance(urls, list):
+        return _urlhaus_host_score(data, urls)
     status = data.get('url_status')
     if status == 'online':
         return 95
     if status == 'offline':
-        return 70
+        age = _urlhaus_age_days(data.get('date_added'))
+        return 50 if age is not None and age > URLHAUS_RECENT_DAYS else 70
     return 80
 
 def calculate_threatfox_score(data: dict | None) -> int:
@@ -255,37 +332,56 @@ def calculate_greynoise_score(data: dict | None) -> int:
     return 0
 
 
+# OTX ``validation`` sources, as returned by the API. The first set is OTX
+# saying the indicator is benign; the second marks very popular hosts, which
+# collect pulses by being mentioned everywhere.
+_OTX_BENIGN_VALIDATION = frozenset({"whitelist", "false_positive"})
+_OTX_POPULAR_VALIDATION = frozenset({"majestic", "alexa", "akamai", "ad_network"})
+OTX_POPULAR_CAP = 10
+
+
+def _otx_validation(data: dict) -> set[str]:
+    out: set[str] = set()
+    for item in data.get("validation") or []:
+        if isinstance(item, dict) and item.get("source"):
+            out.add(str(item["source"]).strip().lower())
+        elif isinstance(item, str):
+            out.add(item.strip().lower())
+    return out
+
+
 def calculate_otx_score(data: dict | None) -> int:
-    """AlienVault OTX pulse count + reputation + verification gate.
+    """AlienVault OTX: reputation first, pulses as a soft vote.
 
-    OTX surfaces analyst-curated pulses, but well-known benign IOCs
-    (Google, Cloudflare, Tor exit lists, DNS resolvers) often accrue
-    dozens of pulses by being mentioned in defensive guides, threat-
-    actor *targeting* lists, etc. Counting raw pulses inflates score on
-    very common infrastructure.
+    Pulses are written by anyone. Well-known benign indicators (resolvers,
+    CDNs, documentation domains, test files) collect dozens of them by being
+    mentioned in guides and target lists, and the free-text ``adversary``
+    field of a pulse holds whatever its author typed ("Unknown", "[Unnamed
+    group]"). Treating one such pulse as a strong signal scored a
+    whitelisted, top-ranked domain 90. So:
 
-    Revised gating:
-
-    - ``None`` / no data → 0
-    - ``false_positive`` flag present → 0 (curator-marked benign)
-    - Strong signal = reputation < 0 OR adversary-classified pulses
-      (matched against the ``adversary`` field of returned pulses)
-    - Otherwise pulse count alone caps at MEDIUM (50) — never high/critical
-
-    Mapping when STRONG signal present:
-      reputation < -2 OR ≥1 pulse with named adversary  → 90
-      reputation < 0  OR ≥3 pulses                       → 75
-      ≥1 pulse                                            → 50
-    Mapping when only weak signal (pulse count, no adv, no rep):
-      ≥10 pulses → 35
-      ≥3 pulses  → 25
-      ≥1 pulse   → 10
-      none       → 0
+    - ``None`` / no data -> 0
+    - OTX itself calls it benign (``false_positive``, or ``validation``
+      lists ``whitelist`` / ``false_positive``) -> 0
+    - only OTX's own computed ``reputation`` is a strong signal:
+        reputation < -2                 -> 90
+        reputation < 0 and >= 3 pulses  -> 75
+        reputation < 0 and >= 1 pulse   -> 50
+        reputation < 0, no pulses       -> 25
+    - otherwise the pulse count is a soft vote that stays at Low after
+      weighting and can never corroborate another source:
+        >= 3 pulses, one naming an adversary or malware family -> 50
+        >= 10 pulses                                           -> 35
+        >= 3 pulses, or any attributed pulse                   -> 25
+        >= 1 pulse                                             -> 10
+    - a host on a popularity list (``majestic``, ``alexa``, ``akamai``,
+      ``ad_network``) is capped at 10 whatever the pulses say.
     """
     if not data:
         return 0
 
-    if bool(data.get("false_positive")):
+    validation = _otx_validation(data)
+    if bool(data.get("false_positive")) or validation & _OTX_BENIGN_VALIDATION:
         return 0
 
     pulse_info = data.get("pulse_info") or {}
@@ -299,32 +395,31 @@ def calculate_otx_score(data: dict | None) -> int:
     except (TypeError, ValueError):
         reputation = 0
 
-    # Walk the first few pulses for adversary attribution — strong signal.
-    has_adversary = False
+    # Walk the first few pulses for attribution: a soft signal, see above.
+    attributed = False
     for pulse in (pulse_info.get("pulses") or [])[:10]:
-        if isinstance(pulse, dict) and pulse.get("adversary"):
-            has_adversary = True
+        if isinstance(pulse, dict) and (pulse.get("adversary") or pulse.get("malware_families")):
+            attributed = True
             break
 
-    strong = (reputation < 0) or has_adversary
+    if reputation < -2:
+        value = 90
+    elif reputation < 0:
+        value = 75 if pulse_count >= 3 else 50 if pulse_count >= 1 else 25
+    elif attributed and pulse_count >= 3:
+        value = 50
+    elif pulse_count >= 10:
+        value = 35
+    elif pulse_count >= 3 or (attributed and pulse_count >= 1):
+        value = 25
+    elif pulse_count >= 1:
+        value = 10
+    else:
+        value = 0
 
-    if strong:
-        if reputation < -2 or has_adversary:
-            return 90
-        if pulse_count >= 3:
-            return 75
-        if pulse_count >= 1:
-            return 50
-        return 25  # negative-rep, no pulses — weak but real
-
-    # Weak signal only (count without negative rep / adversary attribution).
-    if pulse_count >= 10:
-        return 35
-    if pulse_count >= 3:
-        return 25
-    if pulse_count >= 1:
-        return 10
-    return 0
+    if validation & _OTX_POPULAR_VALIDATION:
+        value = min(value, OTX_POPULAR_CAP)
+    return value
 
 
 def calculate_urlscan_score(data: dict | None) -> int:

@@ -192,6 +192,8 @@ If pursuing one milestone at a time, these give the biggest SOC bang-per-buck:
 
 ## Done
 
+- [x] **Score calibration: OTX, URLhaus, URL host floor** (2026-12-18, from the usage review) — OTX pulses and free-text adversaries are a soft vote, OTX whitelist / popularity validation is honoured; URLhaus host listings are scored by online status and recency instead of a flat 80; a URL takes its host's composite as a floor (`Host` module, `via_host`, `URL_HOST_FLOOR`); detail lines carry the evidence. Next from the same review: an Unknown tier, class labels (Tor exit / scanner / CDN / resolver) separate from the score, a built-in brand list for look-alike checks
+
 - [x] **Generic webhook** — `shadowscope enrich --webhook=URL` POSTs each enrichment dict as JSON to an external receiver (SIEM intake / ticketing / IR pager). Falls back to `$SHADOWSCOPE_WEBHOOK_URL`; soft-fails on transport / non-2xx errors (stderr warning, exit code stays 0); rate-limited via the shared `webhook` bucket (10/sec); 5 s timeout; reused by `shadowscope watch --webhook` through the shared `core.http.post_webhook` helper (2026-05-17)
 - [x] Repo hygiene — gitignore binaries / cache / debug scripts (2026-05-14)
 - [x] `.env.example` ↔ README sync (2026-05-14)

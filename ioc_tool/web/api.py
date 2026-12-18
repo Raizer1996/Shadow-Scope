@@ -380,6 +380,11 @@ def _ui_detail(source: str, score: int, data: dict[str, Any]) -> str:
     if source == "Blocklist":
         note = f" · {data['note']}" if data.get("note") else ""
         return f"on your blocklist via {data.get('match', '?')}{note}"
+    if source == "Host":
+        if data.get("allowlisted"):
+            return f"host {data.get('host', '?')} is allowlisted: not looked up"
+        tail = " · host lookup incomplete" if data.get("degraded") else ""
+        return f"host {data.get('host', '?')} scores {score} {data.get('tier', '')}".rstrip() + tail
     if source == "VirusTotal":
         stats = (data.get("last_analysis_stats") or {})
         total = sum(int(v or 0) for v in stats.values())
@@ -398,6 +403,12 @@ def _ui_detail(source: str, score: int, data: dict[str, Any]) -> str:
         if threat:
             tag_part = f" · tag={tags[0]}" if tags else ""
             return f"threat={threat}{tag_part}"
+        listed = [u for u in (data.get("urls") or []) if isinstance(u, dict)]
+        if listed:
+            online = sum(1 for u in listed if u.get("url_status") == "online")
+            newest = max((str(u.get("date_added") or "")[:10] for u in listed), default="")
+            count = data.get("url_count") or len(listed)
+            return f"{count} URLs reported · {online} online" + (f" · newest {newest}" if newest else "")
     elif source == "YARAify":
         parts = []
         if data.get("families"):
@@ -467,8 +478,17 @@ def _ui_detail(source: str, score: int, data: dict[str, Any]) -> str:
             return " · ".join(parts)
     elif source == "OTX":
         pulse = (data.get("pulse_info") or {}).get("count")
-        if pulse:
-            return f"{pulse} pulses"
+        marks = {
+            str(v.get("source") or "").lower()
+            for v in (data.get("validation") or []) if isinstance(v, dict)
+        }
+        note = ""
+        if data.get("false_positive") or marks & {"whitelist", "false_positive"}:
+            note = " · whitelisted by OTX"
+        elif marks & {"majestic", "alexa", "akamai", "ad_network"}:
+            note = " · popular host, pulses discounted"
+        if pulse or note:
+            return f"{pulse or 0} pulses{note}"
     elif source == "URLscan":
         scans = data.get("total")
         if scans:

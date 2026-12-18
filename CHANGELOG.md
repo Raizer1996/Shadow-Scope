@@ -5,6 +5,37 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **OTX: pulses are a soft vote, not attribution.** A pulse can be written
+  by anyone and its `adversary` field is free text; one such pulse scored a
+  whitelisted, top-ranked documentation domain 90. Now: an indicator OTX
+  itself marks benign (`false_positive`, or `validation` lists `whitelist`)
+  scores 0; a host on a popularity list (`majestic`, `alexa`, `akamai`,
+  `ad_network`) is capped at 10; only OTX's own negative `reputation` is a
+  strong signal; pulse counts and named adversaries / malware families top
+  out at 50, which stays Low after weighting and cannot corroborate
+  another source.
+- **URLhaus: scored by what is being served now.** A host record lists
+  every URL ever reported there, and any hit used to score 80. Now: a URL
+  still online → 95; host on Spamhaus DBL / SURBL → 80; newest report
+  within 90 days → 70, within a year → 45, older → 25. For a single URL,
+  offline and older than 90 days → 50 (was 70).
+- **A URL never scores below its host.** Looking up a URL also enriches and
+  caches its host (domain or IP); the host's composite appears as the
+  `Host` row and the URL's final score is the higher of the two (result
+  field `via_host`). The host's sources are not copied in. The score is
+  written to history once. `URL_HOST_FLOOR=0` turns this off. Costs one
+  host lookup per distinct host, cached like any other.
+- **Evidence in the detail column** (dashboard, MCP compact output): URLhaus
+  host rows read `2 URLs reported · 0 online · newest 2023-09-26`, OTX rows
+  say when OTX whitelists the indicator or the host is merely popular, and
+  the `Host` row names the host and its tier.
+
+  Effect on a real cache of 38 indicators: 7 change, all downward or to the
+  intended tier (the documentation domain 86 Critical → 24 Low; an
+  empty-file hash 25 Low → 0). Cached scores change at the next refresh.
+
 ## [1.2.0] — 2026-11-13
 
 ### Added
