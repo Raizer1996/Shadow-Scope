@@ -1,5 +1,4 @@
 import contextlib
-import glob
 import json
 import os
 import sqlite3
@@ -11,52 +10,31 @@ from . import paths
 # from a wheel (see core/paths.py).
 DATA_DIR = paths.DATA_DIR
 
-# Default DB is DATA_DIR/ioc.db — same path as before so any user who
-# never sets --workspace keeps working off their existing cache.
+# One database per data folder. For a separate one, point SHADOWSCOPE_HOME
+# at another folder (see core/paths.py).
 DB_PATH = os.path.join(DATA_DIR, 'ioc.db')
 
 
-def workspace_db_path(name: str) -> str:
-    """Return the SQLite file path for a named workspace.
+def removed_workspace_problem() -> str | None:
+    """Say so when ``SHADOWSCOPE_WORKSPACE`` is still set.
 
-    Named workspaces live alongside the default DB in the same data dir
-    (so the Docker volume mount at ``/app/ioc_tool/data`` continues to
-    persist all of them).
+    Named workspaces (``--workspace`` / ``SHADOWSCOPE_WORKSPACE``, one
+    ``ioc-<name>.db`` each) were removed. Ignoring the variable would put
+    the caller's lookups, notes and verdicts into the default database
+    without a word, so the entry points refuse to start instead. Returns
+    the message to show, or ``None`` when the variable is not set.
     """
+    name = (os.getenv("SHADOWSCOPE_WORKSPACE") or "").strip()
+    if not name:
+        return None
     safe = "".join(c for c in name if c.isalnum() or c in ("-", "_")) or "default"
-    return os.path.join(DATA_DIR, f"ioc-{safe}.db")
+    old = os.path.join(DATA_DIR, f"ioc-{safe}.db")
+    kept = f"Its data was not touched: {old}." if os.path.exists(old) else f"No file for it exists ({old})."
+    return (
+        f"SHADOWSCOPE_WORKSPACE is set to {name!r}, but named workspaces were removed. {kept} "
+        "For a separate database, point SHADOWSCOPE_HOME at its own folder, then unset SHADOWSCOPE_WORKSPACE."
+    )
 
-
-def set_workspace(name: str | None) -> str:
-    """Switch the active SQLite file by workspace name.
-
-    ``name`` is read from the CLI ``--workspace`` flag (or
-    ``SHADOWSCOPE_WORKSPACE`` env). ``None`` / empty string reverts to
-    the default ``ioc.db``. Returns the resolved DB path so callers can
-    log it if they want.
-    """
-    global DB_PATH
-    DB_PATH = os.path.join(DATA_DIR, 'ioc.db') if not name else workspace_db_path(name)
-    return DB_PATH
-
-
-def list_workspaces() -> list[dict]:
-    """Enumerate every workspace DB present on disk.
-
-    The default workspace appears as ``"default"`` (file ``ioc.db``).
-    Named workspaces are derived from ``ioc-<name>.db``. Each entry
-    carries the file path and on-disk byte size — useful for
-    ``shadowscope workspaces`` to show analysts what's available.
-    """
-    out: list[dict] = []
-    legacy = os.path.join(DATA_DIR, 'ioc.db')
-    if os.path.exists(legacy):
-        out.append({"name": "default", "path": legacy, "size": os.path.getsize(legacy)})
-    for path in sorted(glob.glob(os.path.join(DATA_DIR, "ioc-*.db"))):
-        base = os.path.basename(path)
-        name = base[len("ioc-"):-len(".db")]
-        out.append({"name": name, "path": path, "size": os.path.getsize(path)})
-    return out
 
 # Python 3.12 deprecated the default datetime → SQLite adapter and the
 # inverse text → datetime converter. Register an explicit handler so the
@@ -97,6 +75,15 @@ def init_db():
     # so cache-derived views (/show, recent strip) can still say "degraded".
     with contextlib.suppress(sqlite3.OperationalError):
         cursor.execute('ALTER TABLE iocs ADD COLUMN last_unavailable TEXT')
+    # How many reputation sources had a record on the latest run. 0 with a
+    # low score reads "Unknown" instead of "Safe"; NULL = not recorded yet.
+    with contextlib.suppress(sqlite3.OperationalError):
+        cursor.execute('ALTER TABLE iocs ADD COLUMN last_opinions INTEGER')
+    # JSON {source: reason} of scarce sources that were not asked on the
+    # latest run (source tiers), so a cached view does not read their
+    # absence as "asked, no hit".
+    with contextlib.suppress(sqlite3.OperationalError):
+        cursor.execute('ALTER TABLE iocs ADD COLUMN last_held TEXT')
 
     # Table: enrichments
     cursor.execute('''
@@ -667,6 +654,65 @@ def set_last_unavailable(ioc_id: int, unavailable: dict[str, str]) -> None:
         conn.close()
 
 
+def set_last_held(ioc_id: int, held: dict[str, str]) -> None:
+    """Remember which scarce sources were not asked on the latest run (``{}`` clears)."""
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            'UPDATE iocs SET last_held = ? WHERE id = ?',
+            (json.dumps(held) if held else None, ioc_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_last_held(ioc_id: int | None) -> dict[str, str]:
+    """Scarce sources not asked on the latest run; ``{}`` when none or not recorded."""
+    if ioc_id is None:
+        return {}
+    conn = get_db_connection()
+    try:
+        row = conn.execute('SELECT last_held FROM iocs WHERE id = ?', (ioc_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        conn.close()
+    if not row or not row["last_held"]:
+        return {}
+    try:
+        data = json.loads(row["last_held"])
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def set_last_opinions(ioc_id: int, opinions: int) -> None:
+    """Remember how many reputation sources had a record on the latest run."""
+    conn = get_db_connection()
+    try:
+        conn.execute('UPDATE iocs SET last_opinions = ? WHERE id = ?', (int(opinions), ioc_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_last_opinions(ioc_id: int | None) -> int | None:
+    """Stored opinion count, or ``None`` for rows written before it existed."""
+    if ioc_id is None:
+        return None
+    conn = get_db_connection()
+    try:
+        row = conn.execute('SELECT last_opinions FROM iocs WHERE id = ?', (ioc_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+    if not row or row["last_opinions"] is None:
+        return None
+    return int(row["last_opinions"])
+
+
 def get_last_unavailable(ioc_id: int) -> dict[str, str]:
     conn = get_db_connection()
     try:
@@ -741,21 +787,6 @@ def list_iocs(case: str | None = None) -> list[dict]:
     return rows
 
 
-def remove_tag(ioc_id: int, tag: str | None = None, case: str | None = None) -> int:
-    """Delete a specific tag row. Returns the number of rows deleted."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        '''
-        DELETE FROM ioc_tags
-        WHERE ioc_id = ? AND tag IS ? AND case_name IS ?
-        ''',
-        (ioc_id, tag, case),
-    )
-    deleted = cursor.rowcount
-    conn.commit()
-    conn.close()
-    return deleted
 
 def add_or_update_ioc(value, ioc_type, tags=None):
     conn = get_db_connection()
@@ -798,6 +829,26 @@ def get_ioc_id(value):
     row = cursor.fetchone()
     conn.close()
     return row['id'] if row else None
+
+def get_ioc_row(value: str) -> dict | None:
+    """The iocs row for a value: ``{id, value, type, last_seen, last_score}``.
+
+    The value as given first, then lower-cased (hashes and hosts are stored
+    lower-cased, and are often pasted otherwise). None when not stored.
+    """
+    conn = get_db_connection()
+    try:
+        for candidate in dict.fromkeys((value, value.lower())):
+            row = conn.execute(
+                'SELECT id, value, type, last_seen, last_score FROM iocs WHERE value = ?',
+                (candidate,),
+            ).fetchone()
+            if row:
+                return dict(row)
+    finally:
+        conn.close()
+    return None
+
 
 def add_enrichment(ioc_id, source, data, score):
     conn = get_db_connection()
@@ -1085,6 +1136,55 @@ def clear_enrichments(
     conn.commit()
     conn.close()
     return max(0, removed)
+
+
+# What belongs to one indicator, child tables first. ``user_lists`` is not
+# here on purpose: a block/allow entry is a rule about a pattern, not a
+# record of this indicator, and it stays until the person removes it.
+_IOC_CHILD_TABLES: tuple[tuple[str, str], ...] = (
+    ("fields", "enrichment_fields"),
+    ("enrichments", "enrichments"),
+    ("notes", "ioc_notes"),
+    ("tags", "ioc_tags"),
+    ("history", "score_history"),
+    ("watch", "watchlist"),
+)
+
+
+def ioc_footprint(ioc_id: int) -> dict[str, int]:
+    """How many rows each table holds for one indicator (what a delete removes)."""
+    conn = get_db_connection()
+    try:
+        return {
+            label: int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE ioc_id = ?", (ioc_id,)).fetchone()[0])
+            for label, table in _IOC_CHILD_TABLES
+        }
+    finally:
+        conn.close()
+
+
+def delete_ioc(value: str) -> dict[str, int] | None:
+    """Remove an indicator and everything stored about it, in one transaction.
+
+    Source answers, the search index, notes, tags and case membership, score
+    history, the watch entry, the verdict and the indicator row itself.
+    Returns the number of rows removed per table, or ``None`` when the
+    indicator is not stored. Block/allow list entries are not touched.
+    """
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id FROM iocs WHERE value = ?", (value,)).fetchone()
+        if row is None:
+            return None
+        ioc_id = int(row[0])
+        removed: dict[str, int] = {}
+        with conn:
+            for label, table in _IOC_CHILD_TABLES:
+                removed[label] = max(0, conn.execute(f"DELETE FROM {table} WHERE ioc_id = ?", (ioc_id,)).rowcount)
+            conn.execute("DELETE FROM iocs WHERE id = ?", (ioc_id,))
+        return removed
+    finally:
+        conn.close()
 
 
 def cache_stats() -> dict:

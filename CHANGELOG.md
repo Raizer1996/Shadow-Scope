@@ -5,6 +5,284 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **MCP results carry a `context` line.** The compact `enrich_ioc` /
+  `enrich_many` / `extract_and_enrich` / `show_cached` result used to
+  say what the sources scored but not what the indicator *is*; that
+  took a `verbose=true` call (tens of kilobytes for an IP). It now has
+  one line with the dashboard's CONTEXT facts: city, country, network
+  and reverse name for an IP; registrar and age for a domain; file
+  name, type and size for a hash; CVSS, EPSS and KEV for a CVE; the
+  linked malware family. Host names in it are defanged with
+  `defang_output=true`. Built by `_synthesis.context_bits()`.
+- **`enrich --only <sources>`: ask just the sources you name.**
+  `shadowscope enrich <ioc> --only virustotal,otx` contacts only those
+  sources (a named scarce source is asked even when the spend rules
+  would hold it back). Every other source contributes its last stored
+  answer, whatever its age, and is not contacted; the checks done on
+  this machine (Tor, Feodo, SSLBL, KEV, URL and e-mail structure) always
+  run: they never send the indicator, though a stale public list may be
+  downloaded again. The score is computed over all of it, so a one-source refresh
+  never replaces the stored score with a one-source score. The result
+  lists the named sources under `only`. An unknown name stops the run
+  before any lookup. Also on the MCP tool: `enrich_ioc(only="...")`.
+- **Delete an indicator.** Until now a stored indicator could only lose
+  its source answers (`cache clear --ioc`); the row, its notes, verdict,
+  case membership, score history and watch entry stayed for good.
+  `shadowscope cache delete <ioc>` (asks first, `--yes` to skip), the
+  dashboard's Analyst section (**DELETE INDICATOR**, asks twice),
+  `DELETE /api/ui/ioc?ioc=` and the MCP tool `delete_ioc(ioc, confirm)`
+  (reports what would go until `confirm=true`) remove all of it in one
+  transaction. Block/allow list entries are rules about a pattern and
+  are kept. It cannot be undone.
+- **`shadowscope triage <file|->`: rank a pile of indicators from local
+  data only.** Paste a log, an alert or a report: every indicator is
+  counted, internal addresses and names are skipped, and the rest is
+  checked against your block/allow lists, the downloaded lists (Feodo,
+  SSLBL, Tor exits, CISA KEV), the offline URLhaus and ThreatFox feeds
+  and the cache. The top ten (`--top N`, `0` = all) come back ranked by
+  score and by how often they occur, each with one word: `block`
+  (score 60+), `watch` (20-59), `ignore` (allowlisted, or looked up
+  before and Safe) or `unknown` (no local data: not a clean bill), and
+  the evidence behind it. Nothing is sent, downloaded or written. Local
+  data that is missing or old is named in the summary instead of being
+  counted as "no hit". `--live` is the explicit second step: it looks
+  the shown indicators up at the providers and ranks again. Also
+  `--json`, `--defang`, and an MCP tool `triage(text)` (local only).
+- **`shadowscope feeds update` prepares all local data.** With no feed
+  named it now also refreshes the four small keyless lists (Feodo,
+  SSLBL, Tor exits, CISA KEV), which until now were only downloaded by
+  a live lookup; `feeds status` lists them too.
+- **Offline feeds.** The URLhaus and ThreatFox database dumps can be kept
+  on this machine (`core/feeds.py`, stored in `data/feeds.db`): URLhaus
+  `recent.csv` (URLs added in the past 30 days) and ThreatFox
+  `full.csv.zip` (every current indicator). `shadowscope feeds update`
+  downloads them, `shadowscope feeds status` shows what is there and how
+  old; the dashboard server and the MCP server keep them fresh in the
+  background (once a day, `SHADOWSCOPE_FEEDS=auto|manual|off`). When the
+  URLhaus or ThreatFox query API does not answer (no key, rate limit,
+  timeout, error) the lookup now reads the local copy instead of
+  reporting nothing; an API answer still wins. The download needs
+  `ABUSECH_AUTH_KEY`, which abuse.ch puts in the download address: that
+  address is never logged, stored or shown, and a failed update reports
+  a short reason only. Feed state is listed in `/api/ui/sources` and the
+  MCP `list_sources` tool.
+- **Dashboard deep link.** `http://127.0.0.1:8765/ui#ioc=<indicator>`
+  opens that indicator's page from the local cache, so other tools can
+  link straight to it (defanged values work). A link only reads: an
+  indicator you have not looked up yet is put in the input bar and
+  waits for ENRICH, so opening a link never sends anything to a
+  provider. New endpoint `/api/ui/cached` returns one stored indicator.
+- **Dashboard works offline; opening it contacts no other host.** React,
+  ReactDOM, Babel, Leaflet and the JetBrains Mono font were loaded from
+  unpkg and Google Fonts on every visit: with no internet the page was
+  blank, and both services saw each visit. The same files (byte-for-byte,
+  hashes recorded in `web/static/vendor/manifest.json` and checked by a
+  test, licences included) now ship with the app and are served from
+  `/static/vendor/`. Adds about 4.5 MB to the repository and the package.
+- **Street-map tiles are opt-in.** The Network Geo map loaded tiles from
+  OpenStreetMap for every IP with coordinates, which told that service
+  roughly where the looked-up address is. The map now draws a plain grid
+  with the same markers, and a "street map" switch on the panel turns the
+  tiles on (remembered per browser).
+
+- **Source tiers.** Scarce sources are asked only when the answer can
+  still matter. VirusTotal (4 a minute, 500 a day) waits for the free
+  sources and is skipped when they already put the indicator in
+  Critical. Censys (monthly quota) is asked only for an IP that scores
+  Medium or higher. A fresh cached answer is always used. What was left
+  out is listed under `held` on the result (CLI note, MCP, REST, report,
+  a "NOT ASKED" chip and radar label on the dashboard) and is not
+  counted as a failure. `--deep` / `deep=true` / the dashboard's
+  "ask them" button ask everything for one lookup; `SPEND_POLICY=full`
+  does so always. Watchlist re-checks always ask everything.
+  Trade-offs: a lookup that needs VirusTotal takes about one round-trip
+  longer, and a score inside Critical can be lower than a full run
+  would give (same tier).
+- **Spend order.** VirusTotal's free tier is 4 lookups a minute, and a
+  batch used to hand them to whichever indicator came first. A batch now
+  starts hashes and URLs first, then IPs, e-mail addresses and bare
+  domains, and the rate limiter serves its queue in the same order. When
+  a batch is larger than the quota, the indicators that come back
+  `rate_limited` are the ones that needed the lookup least. Results are
+  still returned in input order. Applies to the CLI, the MCP bulk tools
+  and the REST `/enrich/bulk` and `/extract` endpoints.
+- **`--wait`.** Queue for rate-limited sources instead of giving up after
+  30 s. A batch then runs 4 indicators at a time and finishes complete
+  rather than degraded, at about a minute per four VirusTotal lookups,
+  with a progress count. After a rate-limited run without it the CLI now
+  says so and names the flag.
+
+- **Built-in brand list for the look-alike check.** `WATCHLIST_DOMAINS` is
+  empty on a fresh install, so the check never ran: a host such as
+  `secure-paypa1-login` matched nothing. About 70 of the most imitated
+  names are now built in, compared locally (never looked up), against the
+  label and each hyphen-separated part of it. Flags: a visual substitution
+  (`paypa1`, `rnicrosoft`) 95; one edit from a long brand (`facebok`) 60;
+  the brand beside a credential word (`apple-id-verify`,
+  `microsoft-login`) 60. Weighted 0.5 like every heuristic, so 48 Medium
+  and 30 Low on their own. URLs inherit it through the host floor, e-mail
+  addresses through their domain. Your own watchlist keeps its looser
+  rules. `WATCHLIST_BUILTIN=0` turns the list off.
+
+- **Unknown tier.** A score below 20 used to read "Safe" even when no
+  reputation source had a record of the indicator: an unregistered
+  look-alike domain, a hash nobody has seen, or a run where every source
+  was rate-limited. It now reads **Unknown**. Results carry `opinions`
+  (how many reputation sources have a record) and `risk_tier`; the count
+  is stored so search, reports, `show_cached` and the timeline agree.
+  Scores do not change, and tiers from 20 up are untouched. The CLI and
+  Markdown export add "not the same as safe"; the dashboard draws it grey
+  and can filter on it.
+- **Class labels** (`classes` on every result): what the indicator is, kept
+  apart from how bad it is. Tor exit, VPN, proxy, privacy relay, public
+  DNS resolver, internet scanner, common business service, CDN edge, cloud
+  hosting, popular site, whitelisted. Each carries the evidence behind it.
+  Never changes a score. Shown as dashboard chips, a `Class:` line in the
+  CLI and Markdown, plain labels in compact MCP output.
+
+### Fixed
+
+- **The dashboard's CONTEXT line never showed a domain's registrar.**
+  It read `core.registrar`; the value sits under `core.registration`.
+  The registration date now also falls back to VirusTotal's when WHOIS
+  has none. Asset version 148.
+- **Dashboard "CDN-fronted" chip** fired on any indicator whose raw
+  payloads contained a provider's name anywhere, including a Tor exit
+  whose pulses mentioned a CDN. It is now driven by the class labels.
+- **Dashboard ran old scripts after an update.** Static files carried no
+  `Cache-Control`, so a browser could keep using cached scripts against a
+  newer API for hours. `/static/*` is now served `no-cache`: the browser
+  asks before reusing a file, and an unchanged file costs one `304`.
+
+### Removed
+
+- **`analyze` and the three sandbox upload modules** (FileScan.IO,
+  Hybrid Analysis, Joe Sandbox). It was the one command that sent a file
+  off the machine, and it had no tests. Hash the file and enrich the
+  hash instead (the dashboard's HASH FILE does it locally). The keys
+  `FILE_SCAN_IO`, `HYBRID_ANALYSIS_API_KEY` and
+  `JOE_SANDBOX_CLOUD_API_KEY` are no longer read; `/sources` no longer
+  lists them.
+- **`tag` command.** Cases, notes and verdicts replaced it. Cases are
+  assigned in the dashboard or with the MCP `assign_case` tool; the CLI
+  keeps `cases` for reading them. Stored tags and cases are untouched.
+- **Named workspaces** (`workspaces`, `--workspace`,
+  `SHADOWSCOPE_WORKSPACE`). For a separate database point
+  `SHADOWSCOPE_HOME` at its own folder. If `SHADOWSCOPE_WORKSPACE` is
+  still set, the CLI and the MCP server stop with a message that names
+  the old `ioc-<name>.db` file rather than quietly using the default
+  database. No workspace file is deleted.
+- **Interactive menu and start-up banner.** `shadowscope` with no
+  arguments prints the command list. The banner slept about two seconds
+  and opened a connection to a public DNS server before every command;
+  commands now start without either.
+- **LIVE ticker** in the dashboard, and 137 style rules that no script
+  used any more (old hero split, score block, watch feed, map panel,
+  timeline zones).
+
+### Changed
+
+- **Domain registration data comes over RDAP; WHOIS is the fallback.**
+  WHOIS on port 43 is plain text in a different layout per registry,
+  and does not pass a web proxy. The `WHOIS` source now asks the
+  domain's registry over RDAP (HTTPS + JSON), found through the IANA
+  bootstrap file (kept locally for a week), so the domain goes to its
+  own registry only. The record keeps its keys (`creation_date`,
+  `registrar`, `name_servers`, ...) and gains `source: "rdap"` and
+  `rdap_server`; dates are always naive-UTC ISO text. A registry's
+  "not found" is a no-hit. TLDs without an RDAP service, and a
+  registry whose service fails, still go through python-whois.
+  `SHADOWSCOPE_RDAP=off` restores WHOIS only.
+- **The dashboard's "LLM verdict" checkbox is shown only when it can
+  work.** Ticked without a model behind it, it switched the lookup to
+  the slower non-streaming path and added nothing. The server now asks
+  the configured Ollama server for its model list (`llm.state()`: one
+  short request, answer kept for a minute, no indicator or prompt sent)
+  and reports `{available, server, model}` in `/api/ui/sources`.
+  `available` needs both a server that answers and the configured
+  model (`OLLAMA_MODEL`) installed on it. The CLI's `--summary` and the
+  API's `summary=true` behave as before.
+- **MCP: one `record` tool in place of `set_verdict`, `add_note` and
+  `assign_case`.** `record(ioc, verdict, note, case)` writes down what
+  was concluded in one call: a verdict (or `clear`), a note, a case (or
+  `none` to take the indicator out of its case), any of them. With a
+  verdict the note is stored as its reason; on its own it is added to
+  the notes. Nothing is written when any part is not valid, and the
+  answer shows the indicator's verdict, case and notes as they now are.
+  The three old tools are removed: an MCP client or skill that names
+  them must switch to `record`.
+- **Search matches whole words, and the raw source text is opt-in.** A
+  three-letter word used to match almost every row: `tor` found
+  "vector", "monitor" and "history" anywhere in the stored provider
+  answers. A search word now matches text only as a whole word (`tor`
+  finds "Tor exit node" and `tor-exit`), while an indicator is still
+  found by any part of it (`113.70`). A `*` at either end lifts the
+  limit on that side (`emot*`, `*tor*`). `_`, `.` and `-` separate
+  words. Searching the raw text of every stored source answer (`deep`)
+  is now off unless asked for, in the dashboard (the **deep** pill),
+  `/api/ui/search` and the MCP tool `search_cache`; the indexed source
+  fields (malware family, registrar, tags) are always searched.
+- **Watch, Cases and Lists tabs hide while empty.** They sit under
+  "+ MORE" until something is in them, and appear in the strip as soon
+  as you watch an indicator, create a case or add a list entry. The
+  shortcuts `g w`, `g c`, `g l` always open them. New endpoint
+  `/api/ui/tabs` returns the three counts.
+- **Indicator page: the answer is on the first screen.** One IP used to
+  be about four screens tall with the evidence table on the last one.
+  The page now opens with a verdict line (score, tier, how many sources
+  flag it and the strongest one), one line of context (place, network,
+  reverse DNS, ports; registrar and age for a domain; CVSS, EPSS and KEV
+  for a CVE) and the evidence table. Analyst tools, the radar, the map,
+  type detail, history, screenshots and related indicators are collapsed
+  sections that load only when opened and remember whether you left them
+  open. On the seeded test IP: 3,007 px down to 852 px, evidence table
+  from 2,337 px down to 406 px.
+- **One Indicators tab instead of Batch, Search and the Watch history.**
+  Three tabs listed the same indicators three ways. Indicators is one
+  table of everything stored locally: search and filters (as Search had),
+  "+ ADD INDICATORS" for pasting a list or importing STIX / CSV (as Batch
+  had), and a `change` column with a `|Δ| ≥ 20` filter (what the Watch
+  history showed), refreshed when a score is recorded. Watch keeps the
+  watchlist. Keys: `g i` (`g b` and `g f` still go there). The search
+  endpoint gains `min_change` and a `change` field per row; the MCP
+  `search_cache` rows carry `change` too.
+  Removed with the old layout: the animated score counter, the draggable
+  two-column split, and the Batch table's "sources flagged" and
+  heuristics columns (open the indicator to see them).
+
+- **OTX: pulses are a soft vote, not attribution.** A pulse can be written
+  by anyone and its `adversary` field is free text; one such pulse scored a
+  whitelisted, top-ranked documentation domain 90. Now: an indicator OTX
+  itself marks benign (`false_positive`, or `validation` lists `whitelist`)
+  scores 0; a host on a popularity list (`majestic`, `alexa`, `akamai`,
+  `ad_network`) is capped at 10; only OTX's own negative `reputation` is a
+  strong signal; pulse counts and named adversaries / malware families top
+  out at 50, which stays Low after weighting and cannot corroborate
+  another source.
+- **URLhaus: scored by what is being served now.** A host record lists
+  every URL ever reported there, and any hit used to score 80. Now: a URL
+  still online → 95; host on Spamhaus DBL / SURBL → 80; newest report
+  within 90 days → 70, within a year → 45, older → 25. For a single URL,
+  offline and older than 90 days → 50 (was 70).
+- **A URL never scores below its host.** Looking up a URL also enriches and
+  caches its host (domain or IP); the host's composite appears as the
+  `Host` row and the URL's final score is the higher of the two (result
+  field `via_host`). The host's sources are not copied in. The score is
+  written to history once. `URL_HOST_FLOOR=0` turns this off. Costs one
+  host lookup per distinct host, cached like any other.
+  Cached views (`/show`, the dashboard's recent list) rebuild the `Host`
+  row from the host's cached rows, without a lookup.
+- **Evidence in the detail column** (dashboard, MCP compact output): URLhaus
+  host rows read `2 URLs reported · 0 online · newest 2023-09-26`, OTX rows
+  say when OTX whitelists the indicator or the host is merely popular, and
+  the `Host` row names the host and its tier.
+
+  Effect on a real cache of 38 indicators: 7 change, all downward or to the
+  intended tier (the documentation domain 86 Critical → 24 Low; an
+  empty-file hash 25 Low → 0). Cached scores change at the next refresh.
+
 ## [1.2.0] — 2026-11-13
 
 ### Added

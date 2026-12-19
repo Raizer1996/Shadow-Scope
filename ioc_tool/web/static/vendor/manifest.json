@@ -1,0 +1,98 @@
+[
+  {
+    "file": "react-18.3.1.development.js",
+    "package": "react",
+    "version": "18.3.1",
+    "source": "https://unpkg.com/react@18.3.1/umd/react.development.js",
+    "license": "MIT",
+    "integrity": "sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L"
+  },
+  {
+    "file": "react-dom-18.3.1.development.js",
+    "package": "react-dom",
+    "version": "18.3.1",
+    "source": "https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js",
+    "license": "MIT",
+    "integrity": "sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm"
+  },
+  {
+    "file": "babel-standalone-7.29.0.min.js",
+    "package": "@babel/standalone",
+    "version": "7.29.0",
+    "source": "https://unpkg.com/@babel/standalone@7.29.0/babel.min.js",
+    "license": "MIT",
+    "integrity": "sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y"
+  },
+  {
+    "file": "leaflet-1.9.4.js",
+    "package": "leaflet",
+    "version": "1.9.4",
+    "source": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+    "license": "BSD-2-Clause",
+    "integrity": "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+  },
+  {
+    "file": "leaflet-1.9.4.css",
+    "package": "leaflet",
+    "version": "1.9.4",
+    "source": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+    "license": "BSD-2-Clause",
+    "integrity": "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+  },
+  {
+    "file": "fonts/jetbrains-mono-cyrillic-ext.woff2",
+    "package": "JetBrains Mono",
+    "version": "Google Fonts v24",
+    "source": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800 (fonts.gstatic.com, jetbrainsmono v24)",
+    "license": "OFL-1.1",
+    "integrity": "sha384-n8V/X1dbgF5MQgoHcq9pM5WpLLD28OYQqDJ/bhi6lSgnkU7cz/e2QI+7EQR1SiTL"
+  },
+  {
+    "file": "fonts/jetbrains-mono-cyrillic.woff2",
+    "package": "JetBrains Mono",
+    "version": "Google Fonts v24",
+    "source": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800 (fonts.gstatic.com, jetbrainsmono v24)",
+    "license": "OFL-1.1",
+    "integrity": "sha384-hHQuxymYssvWq6zjEFy4bE2M60rWOhBm99VVSjkHkq5Zi85efaeUxP9U03Gopaib"
+  },
+  {
+    "file": "fonts/jetbrains-mono-greek.woff2",
+    "package": "JetBrains Mono",
+    "version": "Google Fonts v24",
+    "source": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800 (fonts.gstatic.com, jetbrainsmono v24)",
+    "license": "OFL-1.1",
+    "integrity": "sha384-vR5cbM1qQK0waN6msRkGCWjQ7GQIF5cDHmqNrDdyLcWYxPjeNi6KHgS90KlTwxQ0"
+  },
+  {
+    "file": "fonts/jetbrains-mono-latin-ext.woff2",
+    "package": "JetBrains Mono",
+    "version": "Google Fonts v24",
+    "source": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800 (fonts.gstatic.com, jetbrainsmono v24)",
+    "license": "OFL-1.1",
+    "integrity": "sha384-md7lI+WpzcaSgfuu+hCajR6cBH9KQiGR2BEnokGhah1MOLT+PY8Tb5r5PUYGeiuQ"
+  },
+  {
+    "file": "fonts/jetbrains-mono-latin.woff2",
+    "package": "JetBrains Mono",
+    "version": "Google Fonts v24",
+    "source": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800 (fonts.gstatic.com, jetbrainsmono v24)",
+    "license": "OFL-1.1",
+    "integrity": "sha384-9wWypBPwJyfsOnJFplExHD+Wz+6/I6+rtL7ITgA/6wSPgpj+tnQovOLWM9j2rhOF"
+  },
+  {
+    "file": "fonts/jetbrains-mono-vietnamese.woff2",
+    "package": "JetBrains Mono",
+    "version": "Google Fonts v24",
+    "source": "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800 (fonts.gstatic.com, jetbrainsmono v24)",
+    "license": "OFL-1.1",
+    "integrity": "sha384-ZWZfojQTC8jA1q77FRMlg9ESbS8s8w3cNfHzSIgYnq9pipymhbxDMKH5q0vHioGn"
+  },
+  {
+    "file": "fonts/jetbrains-mono.css",
+    "package": "JetBrains Mono",
+    "version": "Google Fonts v24",
+    "source": "written here from the Google Fonts stylesheet",
+    "license": "OFL-1.1",
+    "integrity": "sha384-+tzV3vHIHXAAPIlLPTAaLwckJEOFmrr08iMzutVHWfkbtoXLSLb/HEPscpzxJnA3"
+  }
+]

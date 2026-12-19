@@ -58,14 +58,14 @@ CSV_COLUMNS: list[str] = [
 ]
 
 
-def _risk_tier(score: int) -> str:
+def _risk_tier(score: int | None, opinions: int | None = None) -> str:
     """Tier label for ``score`` — thin alias over :func:`score.risk_tier`.
 
     Kept under the private name because ``ui/cli.py`` and the test-suite
     reference ``output_mod._risk_tier``; the mapping itself lives in
     ``core/score.py`` so every surface shares one table.
     """
-    return _score_mod.risk_tier(score)
+    return _score_mod.risk_tier(score, opinions)
     try:
         s = int(score)
     except (TypeError, ValueError):
@@ -134,7 +134,7 @@ def _flatten_result(result: dict[str, Any]) -> dict[str, str]:
     row["ioc"] = _s(result.get("ioc"))
     row["type"] = _s(result.get("type"))
     row["final_score"] = _s(final_score)
-    row["risk_tier"] = _risk_tier(final_score)
+    row["risk_tier"] = _score_mod.result_tier(result)
 
     # VirusTotal — stats live under modules.VirusTotal.data.last_analysis_stats
     vt = modules.get("VirusTotal") or {}
@@ -406,7 +406,11 @@ def _stix_indicator(result: dict[str, Any], created_iso: str) -> dict[str, Any] 
     namespace = uuid.UUID("00abedb4-aa42-466c-9c01-fed23315a9b7")
     indicator_id = f"indicator--{uuid.uuid5(namespace, f'{ioc_type}:{ioc}')}"
 
-    description_parts: list[str] = [f"ShadowScope composite score: {final_score} ({_risk_tier(final_score)})"]
+    tier = _score_mod.result_tier(result)
+    description_parts: list[str] = [f"ShadowScope composite score: {final_score} ({tier})"]
+    kinds = [str(c["label"]) for c in result.get("classes") or [] if isinstance(c, dict) and c.get("label")]
+    if kinds:
+        description_parts.append("Class: " + ", ".join(kinds))
     for source, entry in (modules or {}).items():
         if not isinstance(entry, dict):
             continue
@@ -427,7 +431,7 @@ def _stix_indicator(result: dict[str, Any], created_iso: str) -> dict[str, Any] 
         "pattern_type": "stix",
         "pattern_version": "2.1",
         "valid_from": created_iso,
-        "labels": [f"shadowscope:score:{final_score}", f"shadowscope:tier:{_risk_tier(final_score).lower()}"],
+        "labels": [f"shadowscope:score:{final_score}", f"shadowscope:tier:{tier.lower()}"],
         "external_references": [
             {
                 "source_name": "ShadowScope",
@@ -471,11 +475,22 @@ def to_stix(results: list[dict[str, Any]]) -> str:
 # library — just f-strings.
 
 
-def _md_score_banner(score: int) -> str:
+def _md_score_banner(score: int, tier: str | None = None) -> str:
     """Return a coloured-square banner reflecting the risk tier."""
-    tier = _risk_tier(score)
-    icon = {"Critical": "🔴", "High": "🟠", "Medium": "🟡", "Low": "🟢", "Safe": "⚪"}.get(tier, "⚪")
-    return f"{icon} **{tier}** — composite score `{score}/100`"
+    tier = tier or _risk_tier(score)
+    icon = {"Critical": "🔴", "High": "🟠", "Medium": "🟡", "Low": "🟢", "Safe": "⚪", "Unknown": "❔"}.get(tier, "⚪")
+    banner = f"{icon} **{tier}** — composite score `{score}/100`"
+    if tier == _score_mod.UNKNOWN_TIER:
+        banner += "  \nNo reputation source has a record of it: not the same as safe."
+    return banner
+
+
+def _md_classes(result: dict[str, Any]) -> str:
+    """One line saying what the indicator is (Tor exit, scanner, CDN ...), or ``""``."""
+    kinds = [c for c in result.get("classes") or [] if isinstance(c, dict) and c.get("label")]
+    if not kinds:
+        return ""
+    return "**Class:** " + " · ".join(f"{c['label']} _({c.get('evidence', '')})_" for c in kinds)
 
 
 def _md_module_table(modules: dict[str, Any]) -> str:
@@ -529,7 +544,10 @@ def _md_heuristics_block(modules: dict[str, Any]) -> str:
     if "typosquat" in h:
         t = h["typosquat"]
         confusables = ", ".join(t["confusables"]) if t["confusables"] else "—"
-        lines.append(f"- Typosquat of `{t['match']}` (distance {t['distance']}, confusables: {confusables})")
+        if t.get("kind") == "combo":
+            lines.append(f"- Brand name `{t['match']}` next to a credential word (`{t.get('label', '')}`)")
+        else:
+            lines.append(f"- Typosquat of `{t['match']}` (distance {t['distance']}, confusables: {confusables})")
     if "idn" in h:
         idn = h["idn"]
         suffix = " — **MIXED-SCRIPT HOMOGRAPH**" if idn.get("mixed_script") else ""
@@ -662,8 +680,12 @@ def to_markdown(
         parts.append("")
         parts.append(f"## `{ioc}` _(type: {ioc_type})_")
         parts.append("")
-        parts.append(_md_score_banner(score))
+        parts.append(_md_score_banner(score, _score_mod.result_tier(result)))
         parts.append("")
+        kinds_line = _md_classes(result)
+        if kinds_line:
+            parts.append(kinds_line)
+            parts.append("")
 
         table = _md_module_table(modules)
         if table:

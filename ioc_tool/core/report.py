@@ -56,7 +56,8 @@ def _ioc_facts(ioc_id: int, value: str, ioc_type: str) -> dict[str, Any]:
         "ioc": value,
         "type": ioc_type,
         "score": int(last_score) if last_score is not None else None,
-        "tier": score.risk_tier(last_score) if last_score is not None else None,
+        "tier": (score.risk_tier(last_score, database.get_last_opinions(ioc_id))
+                 if last_score is not None else None),
         "first_seen": str(row["first_seen"] or "")[:16] if row else "",
         "last_seen": str(row["last_seen"] or "")[:16] if row else "",
         "verdict": database.get_verdict(ioc_id),
@@ -65,6 +66,7 @@ def _ioc_facts(ioc_id: int, value: str, ioc_type: str) -> dict[str, Any]:
         "notes": database.list_notes(ioc_id),
         "watch": database.watch_get(ioc_id),
         "unavailable": database.get_last_unavailable(ioc_id),
+        "held": database.get_last_held(ioc_id),
         "sources": _sources(ioc_id),
     }
 
@@ -97,6 +99,10 @@ def _ioc_blocks(f: dict[str, Any], ioc_id: int, *, level: int, full: bool) -> li
     if f["unavailable"]:
         blocks.append(("p", "Incomplete: no answer from " + ", ".join(sorted(f["unavailable"]))
                        + " on the latest run — the score may be too low."))
+    if f.get("held"):
+        blocks.append(("p", "Not asked on the latest run, to save quota: "
+                       + ", ".join(f"{name} ({reason})" for name, reason in sorted(f["held"].items()))
+                       + "."))
     if f["notes"]:
         blocks.append(("h", level + 1, "Notes"))
         blocks.append(("list", [f"{str(n['created'])[:16]} (local time) — {n['body']}" for n in f["notes"]]))

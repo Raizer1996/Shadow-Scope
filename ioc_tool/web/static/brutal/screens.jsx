@@ -1,21 +1,9 @@
-// Cinematic Ops — Batch / Watch / Cases / Diff / Sources / Tweaks views.
+// Cinematic Ops — Indicators / Watch / Cases / Diff / Sources / Tweaks views.
 
-function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, fmt }) {
-  // The strip only holds the newest few; this tab lists every cached IOC.
-  const [cached, setCached] = useState([]);
-  React.useEffect(() => {
-    let dead = false;
-    window.shadowscopeRecent(500).then(rows => { if (!dead && Array.isArray(rows)) setCached(rows); }).catch(() => {});
-    return () => { dead = true; };
-  }, [stripResults.length]);
-  const results = useMemo(() => {
-    const byId = new Map(cached.map(r => [r.id, r]));
-    stripResults.forEach(r => byId.set(r.id, r));      // live strip rows win
-    return Array.from(byId.values());
-  }, [cached, stripResults]);
-  const [sortKey, setSortKey] = useState("score");
+// ─────────── Add indicators (paste or drop a list, import STIX / CSV) ───────────
+
+function AddIndicatorsPanel({ setResults, fmt, onChanged }) {
   // ── Paste / drop a list ────────────────────────────────────────────────
-  const [addOpen, setAddOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [run, setRun] = useState(null);          // {total, done, failed, degraded, note}
   const cancelRef = React.useRef(false);
@@ -25,7 +13,7 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
     if (!file) return;
     if (file.size > 2000000) { setRun({ total: 0, done: 0, failed: 0, degraded: 0, note: "file too large (max 2 MB)" }); return; }
     const rd = new FileReader();
-    rd.onload = () => { setPasteText(String(rd.result || "")); setAddOpen(true); };
+    rd.onload = () => { setPasteText(String(rd.result || "")); };
     rd.readAsText(file);
   };
 
@@ -67,8 +55,9 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
     const rows = imp.rows;
     setImp(null); setImpCase("");
     if (!thenEnrich) {
-      setRun({ total: 0, done: 0, failed: 0, degraded: 0, note: bits + " · not looked up yet — find them in SEARCH" });
+      setRun({ total: 0, done: 0, failed: 0, degraded: 0, note: bits + " · saved without a lookup: they are in the table below with no score yet" });
       setPasteText("");
+      if (onChanged) onChanged();
       return;
     }
     const over = Math.max(0, rows.length - 200);
@@ -91,6 +80,7 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
         } catch (e) { st.failed += 1; }
         st.done += 1;
         setRun({ ...st, stopped: cancelRef.current });
+        if (onChanged) onChanged();
       }
     };
     await Promise.all([worker(), worker(), worker()]);
@@ -98,226 +88,101 @@ function BatchView({ results: stripResults, setResults, setActiveIocId, setTab, 
     if (!cancelRef.current) setPasteText("");
   };
 
-  const exportCsv = (rows) => {
-    const esc = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
-    const lines = [["ioc", "type", "score", "tier", "flagged", "sources", "degraded", "enriched_at"].join(",")];
-    rows.forEach(r => lines.push([r.ioc, r.type, r.final_score, window.RISK_TIER(r.final_score).tier,
-      r.agreement.sources_flagged, r.agreement.sources_total, r.degraded ? "yes" : "no", r.enriched_at].map(esc).join(",")));
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv" }));
-    a.download = `shadowscope-batch-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
-  const [filterTier, setFilterTier] = useState("all");
-  const [filterType, setFilterType] = useState("all");
-  const [q, setQ] = useState("");
-
-  const sorted = useMemo(() => {
-    let r = [...results];
-    if (filterTier !== "all") r = r.filter(x => window.RISK_TIER(x.final_score).tier === filterTier);
-    if (filterType !== "all") r = r.filter(x => x.type === filterType);
-    if (q.trim()) r = r.filter(x => x.ioc.toLowerCase().includes(q.toLowerCase()));
-    if (sortKey === "score") r.sort((a, b) => b.final_score - a.final_score);
-    if (sortKey === "time") r.sort((a, b) => new Date(b.enriched_at) - new Date(a.enriched_at));
-    if (sortKey === "type") r.sort((a, b) => a.type.localeCompare(b.type));
-    return r;
-  }, [results, sortKey, filterTier, filterType, q]);
-
-  const tiers = ["all", "CRITICAL", "HIGH", "MEDIUM", "LOW", "SAFE"];
-  const types = ["all", "domain", "ip", "url", "sha256", "cve", "asn", "email"];
-
   return (
-    <div className="batch-view">
-      <div className="batch-toolbar">
-        <span className="bt-title">BATCH · {sorted.length} indicators</span>
-        <div className="bt-group">
-          <span className="bt-label">filter</span>
-          {tiers.map(t => (
-            <button key={t} className={`pill ${filterTier === t ? "on" : ""}`} onClick={() => setFilterTier(t)}>
-              {t === "all" ? "all" : t}
-            </button>
-          ))}
-        </div>
-        <div className="bt-group">
-          <span className="bt-label">type</span>
-          <select value={filterType} onChange={e => setFilterType(e.target.value)} className="bt-select">
-            {types.map(t => <option key={t} value={t}>{t}</option>)}
-          </select>
-        </div>
-        <div className="bt-group">
-          <span className="bt-label">sort</span>
-          <select value={sortKey} onChange={e => setSortKey(e.target.value)} className="bt-select">
-            <option value="score">score ↓</option>
-            <option value="time">time ↓</option>
-            <option value="type">type ↑</option>
-          </select>
-        </div>
-        <input className="bt-search" value={q} onChange={e => setQ(e.target.value)} placeholder="grep ioc…" />
-        <button className="btn-outline" onClick={() => exportCsv(sorted)} disabled={sorted.length === 0}>EXPORT .csv</button>
-        <button className="btn-outline" onClick={() => setAddOpen(o => !o)} style={{ borderColor: "var(--accent)", color: "var(--accent)" }}>
-          {addOpen ? "× CLOSE" : "+ ADD INDICATORS"}
+    <div className="batch-add"
+         onDragOver={e => e.preventDefault()}
+         onDrop={e => { e.preventDefault(); loadFile(e.dataTransfer.files && e.dataTransfer.files[0]); }}
+         style={{ border: "1px dashed var(--line-2)", background: "var(--bg-2)", padding: 12, margin: "8px 0", display: "grid", gap: 8 }}>
+      <textarea value={pasteText} onChange={e => setPasteText(e.target.value)} disabled={busy} rows={6} spellCheck={false}
+                placeholder={"paste indicators, one per line — or any text (log lines, an email, a report): IPs, domains, URLs, hashes, CVE ids and AS numbers are picked out.\ndefanged forms like 1[.]2[.]3[.]4 or hxxp:// are fine. you can also drop a .txt / .csv / .log file here."}
+                style={{ width: "100%", background: "var(--bg)", color: "var(--ink)", border: "1px solid var(--line-2)", font: "inherit", padding: 8, resize: "vertical" }} />
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <button className="btn-outline" onClick={startRun} disabled={busy || impBusy || !!imp || !pasteText.trim()}>{busy ? "RUNNING…" : "EXTRACT & ENRICH"}</button>
+        <button className="btn-outline" onClick={previewImport} disabled={busy || impBusy || !pasteText.trim()}
+                title="For STIX bundles and CSV files that carry a case, tags, notes or verdicts. Shows what was found before anything is saved.">
+          {impBusy && !imp ? "READING…" : "PREVIEW IMPORT"}
         </button>
+        {busy && <button className="btn-outline" onClick={() => { cancelRef.current = true; }}>STOP</button>}
+        <label className="dim small" style={{ cursor: "pointer" }}>
+          or choose a file <input type="file" accept=".txt,.csv,.log,.json,.md,text/*" style={{ display: "none" }} onChange={e => loadFile(e.target.files && e.target.files[0])} />
+          <span style={{ textDecoration: "underline" }}>browse</span>
+        </label>
+        <span className="dim small">enrich: max 200 indicators · 256 KB · already-cached ones cost no quota — import: STIX / CSV / text up to 2 MB</span>
       </div>
-
-      {addOpen && (
-        <div className="batch-add"
-             onDragOver={e => e.preventDefault()}
-             onDrop={e => { e.preventDefault(); loadFile(e.dataTransfer.files && e.dataTransfer.files[0]); }}
-             style={{ border: "1px dashed var(--line-2)", background: "var(--bg-2)", padding: 12, margin: "8px 0", display: "grid", gap: 8 }}>
-          <textarea value={pasteText} onChange={e => setPasteText(e.target.value)} disabled={busy} rows={6} spellCheck={false}
-                    placeholder={"paste indicators, one per line — or any text (log lines, an email, a report): IPs, domains, URLs, hashes, CVE ids and AS numbers are picked out.\ndefanged forms like 1[.]2[.]3[.]4 or hxxp:// are fine. you can also drop a .txt / .csv / .log file here."}
-                    style={{ width: "100%", background: "var(--bg)", color: "var(--ink)", border: "1px solid var(--line-2)", font: "inherit", padding: 8, resize: "vertical" }} />
-          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            <button className="btn-outline" onClick={startRun} disabled={busy || impBusy || !!imp || !pasteText.trim()}>{busy ? "RUNNING…" : "EXTRACT & ENRICH"}</button>
-            <button className="btn-outline" onClick={previewImport} disabled={busy || impBusy || !pasteText.trim()}
-                    title="For STIX bundles and CSV files that carry a case, tags, notes or verdicts. Shows what was found before anything is saved.">
-              {impBusy && !imp ? "READING…" : "PREVIEW IMPORT"}
-            </button>
-            {busy && <button className="btn-outline" onClick={() => { cancelRef.current = true; }}>STOP</button>}
-            <label className="dim small" style={{ cursor: "pointer" }}>
-              or choose a file <input type="file" accept=".txt,.csv,.log,.json,.md,text/*" style={{ display: "none" }} onChange={e => loadFile(e.target.files && e.target.files[0])} />
-              <span style={{ textDecoration: "underline" }}>browse</span>
-            </label>
-            <span className="dim small">enrich: max 200 indicators · 256 KB · already-cached ones cost no quota — import: STIX / CSV / text up to 2 MB</span>
-          </div>
-          {imp && (() => {
-            const withMeta = imp.rows.filter(r => r.case || r.tags.length || r.note || r.verdict).length;
-            return (
-              <div style={{ border: "1px solid var(--line-2)", padding: 10, display: "grid", gap: 8 }}>
-                <div className="small">
-                  <b style={{ color: "var(--accent)" }}>{imp.format === "stix" ? "STIX" : imp.format === "csv" ? "CSV" : "PLAIN TEXT"}</b>
-                  {" · "}<b>{imp.rows.length}</b> indicators
-                  {imp.known ? ` · ${imp.known} already here` : ""}
-                  {withMeta ? ` · ${withMeta} with case, tags, notes or verdict` : " · no extra details in this file"}
-                  {imp.skipped ? ` · ${imp.skipped} entries not usable` : ""}
-                  {imp.truncated ? ` · ${imp.truncated} over the ${imp.rows.length} limit dropped` : ""}
-                </div>
-                {imp.rows.length > 0 && (
-                  <table className="batch-table">
-                    <thead><tr><th style={{ width: "8ch" }}>type</th><th>indicator</th><th>case</th><th>tags</th><th>note</th><th>verdict</th><th style={{ width: "8ch" }}></th></tr></thead>
-                    <tbody>
-                      {imp.rows.slice(0, 8).map(r => (
-                        <tr key={r.ioc} className="batch-row" style={{ cursor: "default" }}>
-                          <td className="mono dim">{r.type}</td>
-                          <td className="bt-ioc">{fmt(r.ioc).length > 48 ? fmt(r.ioc).slice(0, 44) + "…" : fmt(r.ioc)}</td>
-                          <td className="small">{r.case || <span className="dim">—</span>}</td>
-                          <td className="small">{r.tags.join(", ") || <span className="dim">—</span>}</td>
-                          <td className="small" title={r.note || ""}>{r.note ? (r.note.length > 50 ? r.note.slice(0, 48) + "…" : r.note) : <span className="dim">—</span>}</td>
-                          <td className="small">{r.verdict ? r.verdict.replace("_", " ") : <span className="dim">—</span>}</td>
-                          <td className="dim small">{r.cached ? "here" : "new"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-                {imp.rows.length > 8 && <div className="dim small">… and {imp.rows.length - 8} more</div>}
-                {imp.rows.length > 0 ? (
-                  <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                    <input className="bt-search" style={{ maxWidth: 260 }} maxLength={80} value={impCase} onChange={e => setImpCase(e.target.value)}
-                           placeholder="put all into case… (optional)" title="Used for rows that do not name a case themselves. Created if it does not exist." />
-                    <button className="btn-outline" onClick={() => applyImport(false)} disabled={impBusy}
-                            title="Save indicators and their details locally. Nothing is looked up, no quota used.">IMPORT ONLY · no lookups</button>
-                    <button className="btn-outline" onClick={() => applyImport(true)} disabled={impBusy} style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
-                            title="Save, then look up the first 200 at the sources">IMPORT + ENRICH{imp.rows.length > 200 ? " first 200" : ""}</button>
-                    <button className="btn-outline" onClick={() => setImp(null)} disabled={impBusy}>CANCEL</button>
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                    <span className="dim small">// nothing usable found in that text</span>
-                    <button className="btn-outline" onClick={() => setImp(null)}>CLOSE</button>
-                  </div>
-                )}
+      {imp && (() => {
+        const withMeta = imp.rows.filter(r => r.case || r.tags.length || r.note || r.verdict).length;
+        return (
+          <div style={{ border: "1px solid var(--line-2)", padding: 10, display: "grid", gap: 8 }}>
+            <div className="small">
+              <b style={{ color: "var(--accent)" }}>{imp.format === "stix" ? "STIX" : imp.format === "csv" ? "CSV" : "PLAIN TEXT"}</b>
+              {" · "}<b>{imp.rows.length}</b> indicators
+              {imp.known ? ` · ${imp.known} already here` : ""}
+              {withMeta ? ` · ${withMeta} with case, tags, notes or verdict` : " · no extra details in this file"}
+              {imp.skipped ? ` · ${imp.skipped} entries not usable` : ""}
+              {imp.truncated ? ` · ${imp.truncated} over the ${imp.rows.length} limit dropped` : ""}
+            </div>
+            {imp.rows.length > 0 && (
+              <table className="batch-table">
+                <thead><tr><th style={{ width: "8ch" }}>type</th><th>indicator</th><th>case</th><th>tags</th><th>note</th><th>verdict</th><th style={{ width: "8ch" }}></th></tr></thead>
+                <tbody>
+                  {imp.rows.slice(0, 8).map(r => (
+                    <tr key={r.ioc} className="batch-row" style={{ cursor: "default" }}>
+                      <td className="mono dim">{r.type}</td>
+                      <td className="bt-ioc">{fmt(r.ioc).length > 48 ? fmt(r.ioc).slice(0, 44) + "…" : fmt(r.ioc)}</td>
+                      <td className="small">{r.case || <span className="dim">—</span>}</td>
+                      <td className="small">{r.tags.join(", ") || <span className="dim">—</span>}</td>
+                      <td className="small" title={r.note || ""}>{r.note ? (r.note.length > 50 ? r.note.slice(0, 48) + "…" : r.note) : <span className="dim">—</span>}</td>
+                      <td className="small">{r.verdict ? r.verdict.replace("_", " ") : <span className="dim">—</span>}</td>
+                      <td className="dim small">{r.cached ? "here" : "new"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {imp.rows.length > 8 && <div className="dim small">… and {imp.rows.length - 8} more</div>}
+            {imp.rows.length > 0 ? (
+              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                <input className="bt-search" style={{ maxWidth: 260 }} maxLength={80} value={impCase} onChange={e => setImpCase(e.target.value)}
+                       placeholder="put all into case… (optional)" title="Used for rows that do not name a case themselves. Created if it does not exist." />
+                <button className="btn-outline" onClick={() => applyImport(false)} disabled={impBusy}
+                        title="Save indicators and their details locally. Nothing is looked up, no quota used.">IMPORT ONLY · no lookups</button>
+                <button className="btn-outline" onClick={() => applyImport(true)} disabled={impBusy} style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+                        title="Save, then look up the first 200 at the sources">IMPORT + ENRICH{imp.rows.length > 200 ? " first 200" : ""}</button>
+                <button className="btn-outline" onClick={() => setImp(null)} disabled={impBusy}>CANCEL</button>
               </div>
-            );
-          })()}
-          {run && (
-            <div className="small" role="status">
-              {run.total > 0 && (
-                <div style={{ height: 6, background: "var(--line)", marginBottom: 4 }}>
-                  <div style={{ height: "100%", width: `${Math.round(100 * run.done / run.total)}%`, background: run.failed ? "var(--med)" : "var(--accent)" }} />
-                </div>
-              )}
-              <span>
-                {run.total > 0 ? `${run.done}/${run.total} enriched` : ""}
-                {run.stopped ? " · stopped" : ""}
-                {run.failed ? ` · ${run.failed} failed` : ""}
-                {run.degraded ? ` · ${run.degraded} degraded (some sources did not answer)` : ""}
-                {run.note ? `${run.total > 0 ? " · " : ""}${run.note}` : ""}
-              </span>
+            ) : (
+              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                <span className="dim small">// nothing usable found in that text</span>
+                <button className="btn-outline" onClick={() => setImp(null)}>CLOSE</button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+      {run && (
+        <div className="small" role="status">
+          {run.total > 0 && (
+            <div style={{ height: 6, background: "var(--line)", marginBottom: 4 }}>
+              <div style={{ height: "100%", width: `${Math.round(100 * run.done / run.total)}%`, background: run.failed ? "var(--med)" : "var(--accent)" }} />
             </div>
           )}
-        </div>
-      )}
-
-      <table className="batch-table">
-        <thead>
-          <tr>
-            <th style={{width: "6ch"}}>score</th>
-            <th style={{width: "10ch"}}>tier</th>
-            <th style={{width: "8ch"}}>type</th>
-            <th>indicator</th>
-            <th style={{width: "20ch"}}>sources flagged</th>
-            <th style={{width: "16ch"}}>heuristics</th>
-            <th style={{width: "10ch"}}>Δ 24h</th>
-            <th style={{width: "10ch"}}>enriched</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.map(r => {
-            const s = sevOf(r.final_score);
-            const heur = r.modules.Heuristics?.data || {};
-            const heurChips = [];
-            if (heur.nrd?.age_days < 30) heurChips.push("NRD");
-            if (heur.dga?.score >= 60) heurChips.push("DGA");
-            if (heur.typosquat) heurChips.push("TYPO");
-            if (heur.idn?.mixed_script) heurChips.push("IDN");
-            const delta = r.final_score - r.prev_score;
-            return (
-              <tr key={r.id} className="batch-row" onClick={() => { if (setResults && !stripResults.find(x => x.id === r.id)) setResults(prev => [r, ...prev]); setActiveIocId(r.id); setTab("enrich"); }}>
-                <td className="bt-score" style={{color: s.fg, borderLeft: `3px solid ${s.fg}`}}>{r.final_score}</td>
-                <td><span className="tier-mini" style={{color: s.fg, borderColor: s.fg + "55"}}>{s.label}</span></td>
-                <td className="mono dim">{r.type}</td>
-                <td className="bt-ioc"><Copyable text={fmt(r.ioc)}>{fmt(r.ioc).length > 60 ? fmt(r.ioc).slice(0, 56) + "…" : fmt(r.ioc)}</Copyable>{r.degraded && <span title={"no answer from " + Object.keys(r.unavailable || {}).join(", ")} style={{ color: "var(--med)", marginLeft: 6 }}>⚠</span>}</td>
-                <td>
-                  <span className="agree-bar-mini">
-                    {Array.from({length: r.agreement.sources_total}).map((_, i) => (
-                      <span key={i} className={i < r.agreement.sources_flagged ? "on" : "off"} />
-                    ))}
-                  </span>
-                  <span className="dim small"> {r.agreement.sources_flagged}/{r.agreement.sources_total}</span>
-                </td>
-                <td>
-                  {heurChips.length === 0 ? <span className="dim">—</span> : heurChips.map(c => <span key={c} className="heur-chip">{c}</span>)}
-                </td>
-                <td className={delta > 0 ? "delta-up" : delta < 0 ? "delta-dn" : "dim"}>
-                  {delta === 0 ? "·" : (delta > 0 ? "↑+" : "↓") + Math.abs(delta)}
-                </td>
-                <td className="dim small"><Relative iso={r.enriched_at} /></td>
-                <td className="bt-arrow">▸</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {sorted.length === 0 && (
-        <div className="tab-empty">
-          <div className="tab-empty-title">// BATCH is empty</div>
-          <div className="tab-empty-desc">
-            Every IOC you enrich this session lands here, sorted by score.
-            Head back to <button className="tab-empty-link" onClick={() => setTab("enrich")}>ENRICH</button> and paste one in.
-          </div>
+          <span>
+            {run.total > 0 ? `${run.done}/${run.total} enriched` : ""}
+            {run.stopped ? " · stopped" : ""}
+            {run.failed ? ` · ${run.failed} failed` : ""}
+            {run.degraded ? ` · ${run.degraded} degraded (some sources did not answer)` : ""}
+            {run.note ? `${run.total > 0 ? " · " : ""}${run.note}` : ""}
+          </span>
         </div>
       )}
     </div>
   );
 }
 
-// ─────────── Search (everything in the local cache) ───────────
+// ─────────── Indicators (everything stored locally: search, filter, add) ───────────
 
-const SEARCH_DEFAULTS = { q: "", type: "", min_score: "", verdict: "", case: "", watched: false, has_notes: false, since_days: "", deep: true, sort: "score" };
-const SEARCH_TYPES = ["ip", "domain", "url", "hash", "cve", "asn"];
+const SEARCH_DEFAULTS = { q: "", type: "", min_score: "", verdict: "", case: "", watched: false, has_notes: false, since_days: "", min_change: "", deep: false, sort: "score" };
+const SEARCH_TYPES = ["ip", "domain", "url", "hash", "cve", "asn", "email"];
 
 function searchQueryString(f, extra) {
   const p = new URLSearchParams();
@@ -329,13 +194,18 @@ function searchQueryString(f, extra) {
   if (f.watched) p.set("watched", "true");
   if (f.has_notes) p.set("has_notes", "true");
   if (f.since_days !== "") p.set("since_days", String(f.since_days));
-  if (!f.deep) p.set("deep", "false");
+  if (f.min_change !== "" && f.min_change != null) p.set("min_change", String(f.min_change));
+  p.set("deep", f.deep ? "true" : "false");
   if (f.sort && f.sort !== "score") p.set("sort", f.sort);
   Object.entries(extra || {}).forEach(([k, v]) => p.set(k, String(v)));
   return p.toString();
 }
 
-function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt }) {
+// One table for every indicator in the local cache. It replaces three tabs:
+// Batch (paste a list), Search (find and filter) and the Watch tab's history
+// feed (what changed). Rows come from /api/ui/search and refresh when a
+// score is recorded.
+function IndicatorsView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt }) {
   const [f, setF] = React.useState(SEARCH_DEFAULTS);
   const [data, setData] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
@@ -344,8 +214,15 @@ function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt
   const [cases, setCases] = React.useState([]);
   const seq = React.useRef(0);
   const PAGE = 100;
+  const MAX = 500;                                  // the endpoint's own cap
+  const [limit, setLimit] = React.useState(PAGE);
+  const [tick, setTick] = React.useState(0);        // bump = fetch again, same filters
+  const [addOpen, setAddOpen] = React.useState(false);
+  const [live, setLive] = React.useState(false);
+  const refresh = React.useCallback(() => setTick(t => t + 1), []);
 
-  const set = (patch) => setF(prev => ({ ...prev, ...patch }));
+  const set = (patch) => { setLimit(PAGE); setF(prev => ({ ...prev, ...patch })); };
+  const reset = () => { setLimit(PAGE); setF(SEARCH_DEFAULTS); };
   const loadSaved = () => window.ssApi("GET", "/api/ui/filters").then(setSaved).catch(() => {});
 
   React.useEffect(() => {
@@ -353,28 +230,35 @@ function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt
     window.ssApi("GET", "/api/ui/cases").then(cs => setCases((cs || []).map(c => c.id))).catch(() => {});
   }, []);
 
+  // A recorded score (this tab, another tab, the CLI or the MCP server)
+  // refreshes the table through the event stream. The 60 s poll is the
+  // safety net for a reverse proxy that buffers the stream; it reads the
+  // local cache only, so it costs no quota.
+  React.useEffect(() => {
+    const reload = () => refresh();
+    const poll = setInterval(reload, 60000);
+    const handle = window.shadowscopeSubscribeEvents
+      ? window.shadowscopeSubscribeEvents(reload, () => setLive(true), () => setLive(false))
+      : null;
+    return () => {
+      clearInterval(poll);
+      try { handle && handle.close(); } catch (e) {}
+    };
+  }, [refresh]);
+
   // Re-run on every change; typing is debounced, and a late answer to an
   // older query is dropped so results never flip back.
   React.useEffect(() => {
     const mine = ++seq.current;
     const timer = setTimeout(() => {
       setBusy(true);
-      window.ssApi("GET", "/api/ui/search?" + searchQueryString(f, { limit: PAGE }))
+      window.ssApi("GET", "/api/ui/search?" + searchQueryString(f, { limit }))
         .then(r => { if (mine === seq.current) { setData(r); setErr(null); } })
         .catch(e => { if (mine === seq.current) setErr(String(e.message || e)); })
         .finally(() => { if (mine === seq.current) setBusy(false); });
     }, 250);
     return () => clearTimeout(timer);
-  }, [f]);
-
-  const more = () => {
-    const mine = seq.current;
-    setBusy(true);
-    window.ssApi("GET", "/api/ui/search?" + searchQueryString(f, { limit: PAGE, offset: data.rows.length }))
-      .then(r => { if (mine === seq.current) setData(d => ({ ...r, rows: d.rows.concat(r.rows) })); })
-      .catch(e => setErr(String(e.message || e)))
-      .finally(() => setBusy(false));
-  };
+  }, [f, limit, tick]);
 
   const open = (row) => {
     const want = row.ioc.toLowerCase();
@@ -401,26 +285,34 @@ function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt
 
   const exportCsv = () => {
     const esc = (v) => { let s = String(v ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
-    const lines = [["ioc", "type", "score", "tier", "verdict", "case", "watched", "notes", "last_seen", "matched_in"].join(",")];
-    data.rows.forEach(r => lines.push([r.ioc, r.type, r.score, r.tier, r.verdict, r.case, r.watched ? "yes" : "no", r.notes, r.last_seen, r.matched.join("; ")].map(esc).join(",")));
-    window.ssDownload(`shadowscope-search-${new Date().toISOString().slice(0, 10)}.csv`, lines.join("\r\n"), "text/csv");
+    const lines = [["ioc", "type", "score", "tier", "verdict", "case", "watched", "notes", "last_seen", "last_change", "matched_in"].join(",")];
+    data.rows.forEach(r => lines.push([r.ioc, r.type, r.score, r.tier, r.verdict, r.case, r.watched ? "yes" : "no", r.notes, r.last_seen, r.change == null ? "" : r.change, r.matched.join("; ")].map(esc).join(",")));
+    window.ssDownload(`shadowscope-indicators-${new Date().toISOString().slice(0, 10)}.csv`, lines.join("\r\n"), "text/csv");
   };
 
   const typesOn = f.type ? f.type.split(",") : [];
   const toggleType = (t) => set({ type: (typesOn.includes(t) ? typesOn.filter(x => x !== t) : typesOn.concat(t)).join(",") });
   const dirty = JSON.stringify(f) !== JSON.stringify(SEARCH_DEFAULTS);
   const rows = data ? data.rows : [];
+  const hasQuery = !!f.q.trim();
   const verdictColor = { malicious: "var(--crit, #f43f5e)", suspicious: "var(--med)", benign: "var(--safe)", false_positive: "var(--ink-2)" };
 
   return (
     <div className="batch">
       <div className="batch-toolbar" style={{ flexWrap: "wrap", rowGap: 8 }}>
-        <span className="bt-title">SEARCH · {data ? data.total : "…"} {busy && <span className="dim">· searching</span>}</span>
+        <span className="bt-title">INDICATORS · {data ? data.total : "…"} {busy && <span className="dim">· loading</span>}</span>
         <input className="bt-search" autoFocus value={f.q} onChange={e => set({ q: e.target.value })} style={{ flex: "1 1 320px", maxWidth: "none" }}
-               placeholder={'search everything — indicator, note, case, tag, malware family, any text a source returned · "exact phrase"'} />
+               placeholder={'search — indicator, note, case, tag, malware family · whole words, word* for a prefix · "exact phrase"'} />
         <button className="btn-outline" onClick={saveFilter} disabled={!dirty} title="Save the current search and filters under a name">SAVE FILTER</button>
         <button className="btn-outline" onClick={exportCsv} disabled={rows.length === 0}>EXPORT .csv</button>
-        <button className="btn-outline" onClick={() => setF(SEARCH_DEFAULTS)} disabled={!dirty}>RESET</button>
+        <button className="btn-outline" onClick={reset} disabled={!dirty}>RESET</button>
+        <button className="btn-outline" onClick={() => setAddOpen(o => !o)} style={{ borderColor: "var(--accent)", color: "var(--accent)" }}
+                title="Paste or drop a list of indicators, any text that contains them, or a STIX / CSV file">
+          {addOpen ? "× CLOSE" : "+ ADD INDICATORS"}
+        </button>
+        {live
+          ? <span className="dim small" title="The table refreshes by itself when a score is recorded">● live</span>
+          : <button className="pill" onClick={refresh} title="Fetch the table again">refresh</button>}
       </div>
       <div className="batch-toolbar" style={{ flexWrap: "wrap", rowGap: 8, borderTop: "none" }}>
         <div className="bt-group">
@@ -456,8 +348,10 @@ function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt
         <div className="bt-group">
           <button className={`pill ${f.watched ? "on" : ""}`} onClick={() => set({ watched: !f.watched })}>★ watched</button>
           <button className={`pill ${f.has_notes ? "on" : ""}`} onClick={() => set({ has_notes: !f.has_notes })}>✎ has notes</button>
+          <button className={`pill ${f.min_change !== "" ? "on" : ""}`} onClick={() => set({ min_change: f.min_change !== "" ? "" : 20 })}
+                  title="Only indicators whose score moved by 20 or more, up or down, the last time it was recorded">|Δ| ≥ 20</button>
           <button className={`pill ${f.deep ? "on" : ""}`} onClick={() => set({ deep: !f.deep })}
-                  title="On: also search the full text of every cached source answer (finds org names, hostnames, URLs…). Off: only indicators, notes, cases, tags and families — faster on a big cache.">deep</button>
+                  title="On: also search the full text of every cached source answer (org names, hostnames, URLs…; more incidental hits). Off: only indicators, notes, cases, tags and families.">deep</button>
         </div>
         <div className="bt-group">
           <span className="bt-label">sort</span>
@@ -477,14 +371,15 @@ function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt
           ))}
         </div>
       )}
+      {addOpen && <AddIndicatorsPanel setResults={setResults} fmt={fmt} onChanged={refresh} />}
       {err && <div className="small" style={{ color: "var(--bad,#ff7474)", padding: "8px 12px" }}>// {err}</div>}
 
       <table className="batch-table">
         <thead>
           <tr>
             <th style={{ width: "6ch" }}>score</th><th style={{ width: "10ch" }}>tier</th><th style={{ width: "8ch" }}>type</th>
-            <th>indicator</th><th style={{ width: "14ch" }}>verdict</th><th style={{ width: "16ch" }}>case</th>
-            <th style={{ width: "8ch" }}>flags</th><th>found in</th><th style={{ width: "12ch" }}>last seen</th><th></th>
+            <th>indicator</th><th style={{ width: "9ch" }} title="How far the score moved the last time it was recorded">change</th><th style={{ width: "14ch" }}>verdict</th><th style={{ width: "16ch" }}>case</th>
+            <th style={{ width: "8ch" }}>flags</th>{hasQuery && <th>found in</th>}<th style={{ width: "12ch", whiteSpace: "nowrap" }}>last seen</th><th></th>
           </tr>
         </thead>
         <tbody>
@@ -499,10 +394,13 @@ function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt
                 <td>{r.tier ? <span className="tier-mini" style={{ color: s.fg, borderColor: s.fg + "55" }}>{s.label}</span> : <span className="dim">—</span>}</td>
                 <td className="mono dim">{r.type}</td>
                 <td className="bt-ioc"><Copyable text={shown}>{shown.length > 60 ? shown.slice(0, 56) + "…" : shown}</Copyable></td>
+                <td className={r.change > 0 ? "delta-up" : r.change < 0 ? "delta-dn" : "dim"}>
+                  {r.change == null ? "—" : r.change === 0 ? "·" : (r.change > 0 ? "↑+" : "↓") + Math.abs(r.change)}
+                </td>
                 <td className="small" style={{ color: verdictColor[r.verdict] || "var(--ink-3)" }}>{r.verdict ? r.verdict.replace("_", " ") : "—"}</td>
                 <td className="small">{r.case || <span className="dim">—</span>}</td>
                 <td className="small">{r.watched && <span title="on the watchlist">★ </span>}{r.notes > 0 && <span title={r.notes + " note(s)"}>✎{r.notes}</span>}</td>
-                <td className="dim small">{r.matched.join(" · ")}</td>
+                {hasQuery && <td className="dim small">{r.matched.join(" · ")}</td>}
                 <td className="dim small">{r.last_seen ? window.SS_STAMP(String(r.last_seen).replace(" ", "T")) : "—"}</td>
                 <td className="bt-arrow">▸</td>
               </tr>
@@ -512,14 +410,18 @@ function SearchView({ results, setResults, setActiveIocId, setTab, onEnrich, fmt
       </table>
       {data && rows.length < data.total && (
         <div style={{ padding: 10, textAlign: "center" }}>
-          <button className="btn-outline" onClick={more} disabled={busy}>SHOW MORE · {rows.length} of {data.total}</button>
+          {limit < MAX
+            ? <button className="btn-outline" onClick={() => setLimit(l => Math.min(MAX, l + PAGE))} disabled={busy}>SHOW MORE · {rows.length} of {data.total}</button>
+            : <span className="dim small">// showing the first {MAX} of {data.total}: narrow the search or the filters to see the rest</span>}
         </div>
       )}
       {data && data.total === 0 && (
         <div className="tab-empty">
-          <div className="tab-empty-title">// nothing matches</div>
+          <div className="tab-empty-title">{dirty ? "// nothing matches" : "// nothing stored yet"}</div>
           <div className="tab-empty-desc">
-            {dirty ? "Every word has to match somewhere, and all filters apply together. Remove a word or a filter." : "The cache is empty — enrich an indicator first."}
+            {dirty
+              ? "Every word has to match somewhere, and all filters apply together. Remove a word or a filter."
+              : <React.Fragment>Every indicator you look up is kept here. Paste one in the bar at the top, or <button className="tab-empty-link" onClick={() => setAddOpen(true)}>add a list</button>.</React.Fragment>}
             {f.q.trim() && !f.q.trim().includes(" ") && <React.Fragment> Not looked up yet? <button className="tab-empty-link" onClick={() => onEnrich && onEnrich(f.q.trim())}>ENRICH {f.q.trim()}</button></React.Fragment>}
           </div>
         </div>
@@ -693,133 +595,14 @@ function WatchlistPanel({ fmt }) {
   );
 }
 
-function WatchView({ fmt, setActiveIocId, setTab, setResults, results }) {
-  // Cache-wide history — every IOC ever enriched, newest first. Seeded
-  // from /api/ui/recent (limit bumped to 500 server-side for this view)
-  // then kept fresh via the /api/ui/events SSE stream. A slow 60 s
-  // fallback poll covers proxies that strip SSE (chunked transfer
-  // disabled). Pause halts re-enrichment refreshes; filter "big"
-  // surfaces only |Δ| ≥ 20.
-  const [feed, setFeed] = React.useState([]);
-  const [paused, setPaused] = React.useState(false);
-  const [filter, setFilter] = React.useState("all");
-  const [err, setErr] = React.useState(null);
-  const [loadedAt, setLoadedAt] = React.useState(null);
-  const [sseConnected, setSseConnected] = React.useState(false);
-
-  const reload = React.useCallback(() => {
-    if (!window.shadowscopeRecent) return;
-    window.shadowscopeRecent(200)
-      .then(rows => {
-        setFeed(rows || []);
-        setLoadedAt(new Date());
-        setErr(null);
-      })
-      .catch(e => setErr(String(e.message || e)));
-  }, []);
-
-  React.useEffect(() => { reload(); }, [reload]);
-
-  // SSE wiring — push-based updates replace the 8 s poll. On each
-  // `score` event we re-pull /api/ui/recent so the row payload
-  // (modules, agreement, geo) is the same shape the rest of the UI
-  // expects. Cheap: the cache hit returns instantly. Closed on
-  // unmount; the helper handles auto-reconnect with exponential
-  // backoff capped at 30 s.
-  React.useEffect(() => {
-    if (paused) return;
-    if (!window.shadowscopeSubscribeEvents) return;
-    const handle = window.shadowscopeSubscribeEvents(
-      (_score) => { reload(); },
-      (_hello) => {
-        setSseConnected(true);
-        // eslint-disable-next-line no-console
-        console.log("[shadowscope] SSE connected:", _hello);
-      },
-      (_err) => { setSseConnected(false); },
-    );
-    return () => { try { handle && handle.close(); } catch (e) {} };
-  }, [paused, reload]);
-
-  // Safety-net poll — slow (60 s) so we hardly ever hit it under
-  // healthy SSE, but covers the case where a reverse proxy buffers
-  // event-stream responses or kills the connection silently.
-  React.useEffect(() => {
-    if (paused) return;
-    const t = setInterval(reload, 60000);
-    return () => clearInterval(t);
-  }, [paused, reload]);
-
-  // Derive ticker-shape rows from the brutalist UI shape. Delta from
-  // prev_score → final_score; "reason" synthesises a one-liner from
-  // the agreement summary + dominant flagging source.
-  const toEvent = (r) => {
-    const ts = window.SS_STAMP(r.enriched_at);
-    const delta = r.final_score - (r.prev_score ?? r.final_score);
-    const top = Object.entries(r.modules || {})
-      .filter(([_, m]) => (m.score || 0) > 0)
-      .sort((a, b) => (b[1].score || 0) - (a[1].score || 0))[0];
-    const reason = top
-      ? `${top[0]} ${top[1].score} · ${r.agreement?.consensus || "?"}`
-      : (r.agreement?.consensus || "no signal");
-    return { id: r.id, ts, ioc: r.ioc, type: r.type, score: r.final_score, delta, reason };
-  };
-  const events = feed.map(toEvent);
-  const filtered = filter === "all" ? events : events.filter(e => Math.abs(e.delta) >= 20);
-
-  const onClick = (e) => {
-    // Add to strip if not there, then navigate to Enrich tab.
-    const target = feed.find(r => r.id === e.id);
-    if (target && setResults && !results.find(x => x.id === e.id)) {
-      setResults(prev => [target, ...prev.filter(x => x.id !== e.id)]);
-    }
-    if (setActiveIocId) setActiveIocId(e.id);
-    if (setTab) setTab("enrich");
-  };
-
+function WatchView({ fmt }) {
+  // The feed of every enrichment that used to sit under the watchlist is the
+  // INDICATORS table now (sort by last seen, or filter on |Δ| ≥ 20).
   return (
     <div className="watch-view">
-      <div className="watch-toolbar">
-        <span className="bt-title">HISTORY · every enrichment</span>
-        <div className="bt-group">
-          <button className={`pill ${filter === "all" ? "on" : ""}`} onClick={() => setFilter("all")}>all</button>
-          <button className={`pill ${filter === "big" ? "on" : ""}`} onClick={() => setFilter("big")}>|Δ| ≥ 20</button>
-        </div>
-        <div className="bt-group">
-          <button className={`pill ${paused ? "" : "on"}`} onClick={() => setPaused(false)}>● LIVE</button>
-          <button className={`pill ${paused ? "on" : ""}`} onClick={() => setPaused(true)}>⏸ PAUSE</button>
-          <button className="pill" onClick={reload}>refresh</button>
-        </div>
-        <span className="dim small">
-          {feed.length} cached IOC{feed.length !== 1 ? "s" : ""} · {sseConnected ? "SSE" : "poll"}
-          {loadedAt && ` · ${loadedAt.toTimeString().slice(0, 8)}`}
-        </span>
-      </div>
       <WatchlistPanel fmt={fmt} />
-      {err && <div className="dim small" style={{ padding: 12, color: "var(--bad,#ff7474)" }}>// {err}</div>}
-      {!err && filtered.length === 0 && (
-        <div className="dim small" style={{ padding: 12 }}>
-          // {feed.length === 0 ? "no enrichments cached yet — start enriching some IOCs" : "no rows match the current filter"}
-        </div>
-      )}
-      <div className="watch-stream">
-        {filtered.map((e, i) => {
-          const s = sevOf(e.score);
-          const up = e.delta > 0;
-          return (
-            <div key={`${e.id}-${i}`} className="watch-row" onClick={() => onClick(e)} style={{ cursor: "pointer" }}>
-              <span className="w-ts dim">{e.ts}</span>
-              <span className="w-score" style={{color: s.fg}}>{String(e.score).padStart(3, " ")}</span>
-              <span className="w-tier" style={{color: s.fg, borderColor: s.fg + "55"}}>{s.label.slice(0,4)}</span>
-              <span className="w-type dim">{(e.type || "").padEnd(6, " ")}</span>
-              <span className="w-ioc"><Copyable text={fmt(e.ioc)}>{fmt(e.ioc)}</Copyable></span>
-              <span className={`w-delta ${up ? "up" : e.delta < 0 ? "dn" : "zero"}`}>
-                {e.delta === 0 ? " ·  " : (up ? "↑+" : "↓") + String(Math.abs(e.delta)).padStart(2, " ")}
-              </span>
-              <span className="w-reason dim">// {e.reason}</span>
-            </div>
-          );
-        })}
+      <div className="dim small" style={{ padding: "4px 12px" }}>
+        // every looked-up indicator and its last score change is in the INDICATORS tab
       </div>
     </div>
   );
@@ -961,7 +744,7 @@ function CasesView({ results, fmt, setActiveIocId, setTab }) {
           <tbody>
             {openMembers.map(({ value, record }) => {
               if (record) {
-                const s = sevOf(record.final_score);
+                const s = sevOfRecord(record);
                 return (
                   <tr key={value} className="batch-row" onClick={() => { setActiveIocId(record.id); setTab("enrich"); }}>
                     <td className="bt-score" style={{color: s.fg, borderLeft: `3px solid ${s.fg}`}}>{record.final_score}</td>
@@ -1109,7 +892,7 @@ function DiffView({ results, diffPair, setDiffPair, fmt }) {
 }
 
 function DiffHead({ r, fmt, side }) {
-  const s = sevOf(r.final_score);
+  const s = sevOfRecord(r);
   return (
     <div className="diff-head" style={{borderColor: s.fg + "44"}}>
       <div className="dh-tag">{side}</div>

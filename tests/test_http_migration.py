@@ -13,11 +13,10 @@ Round-1 coverage (one per response shape):
 * ``shodan_mod`` — surfaces an ``{"error": ...}`` envelope.
 * ``censys`` — info-only source returning ``{}`` / ``{"error": ...}``.
 
-Round-2 coverage extends to three more shapes:
+Round-2 coverage extends to two more shapes:
 
 * ``epss`` — public JSON-API module returning ``None`` on miss.
 * ``malwarebazaar`` — hash-lookup module returning ``None`` on miss.
-* ``hybrid_analysis`` — sandbox submission returning ``{"error": ...}``.
 """
 
 from __future__ import annotations
@@ -29,7 +28,6 @@ from ioc_tool.modules import (
     abuseipdb,
     censys,
     epss,
-    hybrid_analysis,
     malwarebazaar,
     shodan_mod,
 )
@@ -81,16 +79,3 @@ def test_malwarebazaar_soft_fails_when_http_returns_none(
     """MalwareBazaar is a hash-lookup source — bucket refusal collapses to ``None``."""
     monkeypatch.setattr(http, "post", lambda *a, **kw: None)
     assert malwarebazaar.enrich_hash("0" * 64) is None
-
-
-def test_hybrid_analysis_soft_fails_with_error_dict(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    """Hybrid-Analysis surfaces ``{"error": ...}`` on bucket refusal / failure."""
-    monkeypatch.setenv("HYBRID_ANALYSIS_API_KEY", "fake-key-for-test")
-    monkeypatch.setattr(http, "post", lambda *a, **kw: None)
-    sample = tmp_path / "sample.bin"
-    sample.write_bytes(b"\x00")
-    result = hybrid_analysis.submit_file(str(sample))
-    assert isinstance(result, dict)
-    assert "error" in result
