@@ -376,10 +376,13 @@ function enrichContextBits(ioc, fmt) {
     const ports = (g.ports || []).length;
     if (ports) bits.push(`${ports} open port${ports === 1 ? "" : "s"}`);
   } else if (ioc.type === "domain") {
+    // The registrar and the date sit under core.registration (WHOIS first, then VirusTotal).
+    const reg = core.registration || {};
     const whois = (mods.WHOIS && mods.WHOIS.data) || {};
     const nrd = ((mods.Heuristics && mods.Heuristics.data) || {}).nrd || {};
-    if (core.registrar) bits.push("registrar " + core.registrar);
-    if (whois.creation_date) bits.push("registered " + day(whois.creation_date) + (nrd.age_days != null ? ` (${nrd.age_days} d ago)` : ""));
+    const created = reg.creation_date || whois.creation_date;
+    if (reg.registrar) bits.push("registrar " + reg.registrar);
+    if (created) bits.push("registered " + day(created) + (nrd.age_days != null ? ` (${nrd.age_days} d ago)` : ""));
     else if (nrd.age_days != null) bits.push(`${nrd.age_days} d old`);
     const records = (core.dns_records || []).length;
     if (records) bits.push(`${records} DNS record${records === 1 ? "" : "s"}`);

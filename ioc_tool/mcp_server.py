@@ -121,10 +121,36 @@ def _deep_opt(deep: bool) -> dict[str, Any]:
     return {"deep": True} if deep else {}
 
 
+def _context_line(result: dict[str, Any], *, defang_output: bool) -> str:
+    """Hosting, registration, age, links: the dashboard's CONTEXT line as one string."""
+    from ioc_tool.web import _synthesis  # lazy, like _ui_detail below
+    from ioc_tool.web.api import _synthesize_geo
+
+    raw = result.get("modules")
+    modules = raw if isinstance(raw, dict) else {}
+    ioc_type = str(result.get("type") or "")
+    try:
+        geo = _synthesize_geo(modules) if ioc_type == "ip" else None
+    except Exception:
+        geo = None
+    bits = _synthesis.context_bits(ioc_type, str(result.get("ioc") or ""), modules, geo)
+    if defang_output:
+        # Host names sit after these words; the rest is plain facts.
+        bits = [
+            f"{word} {defang.defang(rest)}" if word in ("rDNS", "host", "domain") and rest else bit
+            for bit in bits
+            for word, _, rest in [bit.partition(" ")]
+        ]
+    return " · ".join(bits)
+
+
 def _shape(result: dict[str, Any], *, defang_output: bool, verbose: bool = False) -> dict[str, Any]:
     """Add the tier label, compact the modules unless ``verbose``, optionally defang ``ioc``."""
     out = dict(result)
     out["risk_tier"] = score.result_tier(out)  # before compaction: it reads module data
+    context = _context_line(out, defang_output=defang_output)  # also needs the raw data
+    if context:
+        out["context"] = context
     if not verbose:
         out["modules"] = _compact_modules(out.get("modules") or {})
         # What the indicator is, as plain labels; the evidence is in verbose.
@@ -144,16 +170,21 @@ async def enrich_ioc(
     defang_output: bool = False,
     verbose: bool = False,
     deep: bool = False,
+    only: str = "",
 ) -> dict[str, Any]:
     """Enrich one IOC (IP / domain / URL / hash / CVE / ASN) across every applicable source.
 
-    Returns ``{ioc, type, modules: {Source: {score, detail}}, final_score, risk_tier}``.
+    Returns ``{ioc, type, modules: {Source: {score, detail}}, final_score, risk_tier}``,
+    plus ``context`` when there is something to say: one line of what the indicator is
+    (where it is hosted, registrar and age, file type, CVSS / EPSS / KEV, linked malware).
     When the result says ``degraded: true``, call this again **without** ``no_cache``:
     sources that answered are served from the 24 h cache and only the ones listed in
     ``unavailable`` are fetched again.
     ``held`` lists scarce sources that were **not asked**, to save quota: VirusTotal when
     the free sources already say Critical, Censys for an IP below Medium. Their absence
     is not a "no hit". ``deep=true`` asks them too.
+    ``only="virustotal,otx"`` asks just the named sources: every other source contributes
+    its last stored answer and is not contacted (local checks always run).
     ``verbose=true`` swaps each source's one-line ``detail`` for its raw provider ``data``
     (can be >100 KB for an IP). ``summary=true`` appends an ``llm_summary`` verdict from
     local Ollama when reachable. ``defang_output=true`` defangs the returned ``ioc``.
@@ -162,7 +193,14 @@ async def enrich_ioc(
     if isinstance(classified, dict):
         return classified
     value, ioc_type = classified
-    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache, **_deep_opt(deep))
+    options = _deep_opt(deep)
+    if only.strip():
+        named, unknown = enrich.resolve_only(only)
+        if unknown or not named:
+            return {"error": f"unknown source(s): {', '.join(unknown) or '(none given)'}",
+                    "sources": list(enrich.SOURCE_NAMES)}
+        options = {**options, "only": named}
+    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache, **options)
     if summary:
         verdict = await asyncio.to_thread(llm.summarize, result)
         if verdict:
