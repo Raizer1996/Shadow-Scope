@@ -596,3 +596,49 @@
 .ss-pop-row code { background: var(--bg); padding: 0 3px; border: 1px solid var(--line); font-size: 10px; margin-right: 3px; }
 .ss-pop-flags { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; padding-top: 4px; border-top: 1px dotted var(--line); }
 .ss-pop-flag { font-size: 9.5px; padding: 1px 4px; border: 1px solid; font-weight: 700; }
+
+/* ── Indicator page, first screen: verdict line, evidence table, one context
+      line. Everything else sits in collapsed sections (.fold). ───────────── */
+.first-screen { display: flex; flex-direction: column; }
+.verdict-line {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+  padding: 8px 12px; background: var(--bg-2);
+  border: 1px solid var(--line-2); border-left: 4px solid var(--ink-3);
+}
+.vl-score { min-width: 3ch; padding: 2px 8px; text-align: center; font-size: 22px; font-weight: 800; line-height: 1.1; color: var(--bg); }
+.vl-tier { font-weight: 800; letter-spacing: 0.08em; }
+.vl-ioc { font-size: 16px; font-weight: 700; word-break: break-all; }
+.vl-why { color: var(--ink-2); }
+.vl-analyst { padding: 0 6px; border: 1px solid var(--line-2); font-size: 12px; }
+.vl-time { margin-left: auto; font-size: 11px; white-space: nowrap; }
+.verdict-notes {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+  padding: 6px 12px; border: 1px solid var(--line-2); border-top: none;
+}
+.verdict-notes .flag-strip { margin: 0; }
+.first-screen > .sources-block { margin-top: 10px; padding: 10px 14px; }
+.first-screen .src-table td, .first-screen .src-table tr + tr td { padding-top: 5px; padding-bottom: 5px; }
+.context-line {
+  display: flex; flex-wrap: wrap; gap: 4px 0; padding: 6px 12px;
+  border: 1px solid var(--line-2); border-top: none;
+  color: var(--ink-2); font-size: 12px;
+}
+.context-line .cl-label { margin-right: 12px; color: var(--ink-3); letter-spacing: 0.08em; }
+.context-line .cl-bit + .cl-bit::before { content: "·"; margin: 0 8px; color: var(--ink-3); }
+
+.folds { border-top: 1px solid var(--line-2); }
+.fold { border: 1px solid var(--line-2); border-top: none; }
+.fold-head {
+  display: flex; align-items: baseline; gap: 10px; width: 100%;
+  padding: 6px 12px; background: transparent; border: 0;
+  color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+.fold-head:hover, .fold.open > .fold-head { background: var(--bg-2); }
+.fold-caret { width: 1ch; color: var(--ink-3); }
+.fold-title { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; white-space: nowrap; }
+.fold-sum { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold-body { display: flex; flex-direction: column; gap: 12px; padding: 10px 12px 14px; border-top: 1px dashed var(--line-2); }
+.fold-body:empty::after { content: "// nothing on record for this indicator"; color: var(--ink-3); font-size: 12px; }
+.fold-body .spider > svg { max-width: 100%; max-height: 360px; }
+.fold-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .fold-pair { grid-template-columns: 1fr; } }

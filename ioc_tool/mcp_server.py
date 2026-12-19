@@ -333,7 +333,8 @@ def search_cache(
     tags, malware family, or (``deep``) the raw text sources returned. Use
     ``"quoted phrases"`` for exact text. ``types`` is comma-separated
     (ip,domain,url,hash,cve,asn). ``verdict`` / ``case`` take a value, ``any``
-    or ``none``. Each row says where it matched.
+    or ``none``. Each row says where it matched and how far its score moved
+    the last time it was recorded (``change``; null with no earlier score).
     """
     wanted = [t.strip().lower() for t in types.split(",") if t.strip()]
     bad = [t for t in wanted if t not in search.TYPES]

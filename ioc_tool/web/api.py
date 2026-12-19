@@ -1437,7 +1437,7 @@ def ui_timeline(
 _SEARCH_VERDICTS = {"any", "none", *database.VERDICTS}
 # Keys a saved filter may carry — the Search tab's own state, nothing else.
 _FILTER_KEYS = ("q", "type", "min_score", "max_score", "verdict", "case",
-                "watched", "has_notes", "since_days", "deep", "sort")
+                "watched", "has_notes", "since_days", "min_change", "deep", "sort")
 
 
 @app.get("/api/ui/search", dependencies=[Depends(require_token)])
@@ -1451,6 +1451,7 @@ def ui_search(
     watched: bool | None = Query(None),
     has_notes: bool | None = Query(None),
     since_days: int | None = Query(None, ge=1, le=3650, description="Seen within the last N days"),
+    min_change: int | None = Query(None, ge=1, le=100, description="Score moved by at least this much at its last step"),
     deep: bool = Query(True, description="Also scan the raw text of cached source answers"),
     sort: str = Query("score"),
     limit: int = Query(100, ge=1, le=500),
@@ -1470,7 +1471,7 @@ def ui_search(
     database.init_db()
     return search_mod.search(
         q, types=types, min_score=min_score, max_score=max_score, verdict=verdict, case=case,
-        watched=watched, has_notes=has_notes, since_days=since_days, deep=deep,
+        watched=watched, has_notes=has_notes, since_days=since_days, min_change=min_change, deep=deep,
         sort=sort, limit=limit, offset=offset,
     )
 

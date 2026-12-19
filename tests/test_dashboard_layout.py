@@ -1,0 +1,84 @@
+"""Dashboard layout guards (2026-12 usage review, batch 5).
+
+The dashboard is JSX compiled in the browser, so these are text checks on the
+shipped files: cheap, and they catch a tab or a section quietly coming back.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from ioc_tool.web import api
+
+STATIC = Path(api.STATIC_DIR)
+BRUTAL = STATIC / "brutal"
+
+
+def _read(name: str) -> str:
+    return (BRUTAL / name).read_text(encoding="utf-8")
+
+
+def _function(source: str, name: str) -> str:
+    start = source.index(f"function {name}(")
+    following = re.search(r"^function \w+\(", source[start + 1:], re.M)
+    return source[start:start + 1 + following.start()] if following else source[start:]
+
+
+def test_one_indicators_tab_replaces_batch_and_search():
+    app = _read("app.jsx")
+    tab_ids = re.findall(r'\{ id: "(\w+)",\s+label:', app)
+    assert tab_ids == ["enrich", "indicators", "watch", "cases", "lists", "diff", "cache"]
+    assert set(re.findall(r'tab === "(\w+)"\s+&&', app)) == set(tab_ids)       # every tab renders something
+    for gone in ("BatchView", "SearchView", '"batch"', '"search"'):
+        assert gone not in app, gone
+    screens = _read("screens.jsx")
+    assert "function IndicatorsView(" in screens and "function AddIndicatorsPanel(" in screens
+    assert "function BatchView(" not in screens and "function SearchView(" not in screens
+
+
+def test_indicators_table_searches_adds_and_shows_change():
+    view = _function(_read("screens.jsx"), "IndicatorsView")
+    assert "/api/ui/search?" in view                       # one data source for the table
+    assert "<AddIndicatorsPanel" in view                   # paste / import, from the old Batch tab
+    assert "r.change" in view and "min_change" in view     # what moved, from the old Watch history
+    assert "shadowscopeSubscribeEvents" in view            # refreshes when a score is recorded
+
+
+def test_watch_tab_is_the_watchlist_only():
+    watch = _function(_read("screens.jsx"), "WatchView")
+    assert "<WatchlistPanel" in watch
+    assert "shadowscopeRecent" not in watch and "watch-stream" not in watch
+
+
+def test_first_screen_is_verdict_context_evidence_then_folds():
+    view = _function(_read("enrich-view.jsx"), "EnrichView")
+    render = view[[m.start() for m in re.finditer(r"^  return \(\n", view, re.M)][-1]:]
+    order = [render.index(mark) for mark in (
+        'className="verdict-line"', 'className="context-line"', "{sourcesBlock}", 'className="folds"')]
+    assert order == sorted(order)
+    first, folds = render[:order[3]], render[order[3]:]
+    # Nothing heavy above the folds: no radar, map, analyst tools or pivots.
+    for panel in ("<SpiderChart", "<NetworkGeoPanel", "<IpCorePanel", "<AnalystBar", "<PivotPanel",
+                  "<ScoreHistorySparkline", "<IocTimeline", "<ScreenshotBlock", "<CveBlock",
+                  "<HashCorePanel", "<DomainCorePanel"):
+        assert panel not in first, panel
+        assert panel in folds, panel
+    assert folds.count("<Fold ") >= 9
+
+
+def test_folds_start_closed_and_mount_their_body_only_when_open():
+    source = _read("enrich-view.jsx")
+    fold = _function(source, "Fold")
+    assert "defaultOpen = false" in fold
+    assert "{open && <div className=\"fold-body\">{children}</div>}" in fold
+    view = _function(source, "EnrichView")
+    assert re.findall(r"<Fold [^>]*defaultOpen", view) == ['<Fold id="llm" title="AI SUMMARY" summary="local model" defaultOpen']
+
+
+def test_one_asset_version_across_the_page():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    versions = set(re.findall(r"\?v=(\d+)", html))
+    assert len(versions) == 1, versions
+    own = re.findall(r'(?:src|href)="(/static/(?:brutal|shared)/[^"]+)"', html)
+    assert own and all("?v=" in ref for ref in own)

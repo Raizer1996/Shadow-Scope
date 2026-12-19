@@ -43,17 +43,6 @@ function App() {
   const [accent, setAccent] = useState("ember");
   const [patterns, setPatterns] = useState(false);
   const [disabledSources, setDisabledSources] = useState(new Set());
-  // Wide screens (>= 1600 px): EnrichView moves the source table up into the
-  // hero's right column. State lives here because EnrichView returns early
-  // before its own hooks, so it cannot safely own another one.
-  const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1600px)").matches);
-  useEffect(() => {
-    const mq = window.matchMedia("(min-width: 1600px)");
-    const on = (e) => setWide(e.matches);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
-
   // Boot screen — show once per session.
   const [booted, setBooted] = useState(() => {
     try { return sessionStorage.getItem("ss_booted") === "1"; } catch (e) { return false; }
@@ -150,13 +139,13 @@ function App() {
     const onKey = (e) => {
       if (e.key === "g" && !e.metaKey && !e.ctrlKey && document.activeElement.tagName !== "TEXTAREA" && document.activeElement.tagName !== "INPUT") {
         const second = (e2) => {
-          if (e2.key === "b") setTab("batch");
+          if (e2.key === "i" || e2.key === "b") setTab("indicators");   // "b" was Batch
           if (e2.key === "e") setTab("enrich");
           if (e2.key === "w") setTab("watch");
           if (e2.key === "c") setTab("cases");
           if (e2.key === "d") setTab("diff");
           if (e2.key === "k") setTab("cache");
-          if (e2.key === "f") { e2.preventDefault(); setTab("search"); }
+          if (e2.key === "f") { e2.preventDefault(); setTab("indicators"); }   // was Search
           if (e2.key === "l") setTab("lists");
           if (e2.key === "s") setSourcesOpen(v => !v);
           window.removeEventListener("keydown", second);
@@ -339,14 +328,13 @@ function App() {
       <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} enriching={enriching} />
 
       <main className="main">
-        {tab === "enrich" && <EnrichView ioc={activeIoc} fmt={fmt} llm={llm} results={results} setResults={setResults} setActiveIocId={setActiveIocId} disabledSources={disabledSources} setDisabledSources={setDisabledSources} onPivot={onPivot} onEnrich={onEnrich} enriching={enriching} wide={wide} clearRecentStrip={clearRecentStrip} pendingIoc={pendingIoc} streamProgress={streamProgress} />}
-        {tab === "batch"  && <BatchView results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} fmt={fmt} />}
-        {tab === "watch"  && <WatchView fmt={fmt} results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} />}
+        {tab === "enrich" && <EnrichView ioc={activeIoc} fmt={fmt} llm={llm} results={results} setResults={setResults} setActiveIocId={setActiveIocId} disabledSources={disabledSources} setDisabledSources={setDisabledSources} onPivot={onPivot} onEnrich={onEnrich} enriching={enriching} clearRecentStrip={clearRecentStrip} pendingIoc={pendingIoc} streamProgress={streamProgress} />}
+        {tab === "indicators" && <IndicatorsView results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} onEnrich={onEnrich} fmt={fmt} />}
+        {tab === "watch"  && <WatchView fmt={fmt} />}
         {tab === "cases"  && <CasesView results={results} fmt={fmt} setActiveIocId={setActiveIocId} setTab={setTab} />}
         {tab === "diff"   && <DiffView results={results} diffPair={diffPair} setDiffPair={setDiffPair} fmt={fmt} />}
         {tab === "cache"  && <CacheView />}
         {tab === "lists"  && <ListsView fmt={fmt} />}
-        {tab === "search" && <SearchView results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} onEnrich={onEnrich} fmt={fmt} />}
       </main>
 
       <StatusBar results={results} />
@@ -412,7 +400,7 @@ function HelpOverlay({ onClose }) {
             <div className="help-section-title">navigate</div>
             {[
               [["g", "e"], "jump to enrich"],
-              [["g", "b"], "jump to batch"],
+              [["g", "i"], "jump to indicators (search, add a list)"],
               [["g", "w"], "jump to watch"],
               [["g", "c"], "jump to cases"],
               [["g", "d"], "jump to diff"],
@@ -467,12 +455,10 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
   const tabs = [
     { id: "enrich", label: "ENRICH", kbd: "g e",
       help: "Single-IOC enrichment. Paste an IP / domain / URL / hash / CVE / ASN — every source queries in parallel and aggregates into the composite score." },
-    { id: "batch",  label: "BATCH",  kbd: "g b",
-      help: "All IOCs you've enriched this session, sorted highest-score first. Click a row to drill into ENRICH for that IOC." },
-    { id: "search", label: "SEARCH", kbd: "g f",
-      help: "Find anything already stored locally: indicators, your notes and verdicts, cases, tags, malware families, or any text a source returned. Filters can be saved. No API calls." },
+    { id: "indicators", label: "INDICATORS", kbd: "g i",
+      help: "Every indicator stored locally in one table: search (notes, verdicts, cases, tags, families, any text a source returned), filter, see what changed, add a list or import a file. No API calls until you add or open one." },
     { id: "watch",  label: "WATCH",  kbd: "g w",
-      help: "Live alert stream — re-enrich daily and surface deltas. Tied to the `shadowscope watch` CLI; backend wiring lands next." },
+      help: "Your watchlist: indicators to re-check, with the score change that should raise an alert. CHECK NOW fetches each one fresh." },
     { id: "cases",  label: "CASES",  kbd: "g c",
       help: "Investigation cases — group IOCs by campaign (tag via `shadowscope tag <ioc> --case=name`). Empty until you tag IOCs." },
     { id: "lists",  label: "LISTS",  kbd: "g l",

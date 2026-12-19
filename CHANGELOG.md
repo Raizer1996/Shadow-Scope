@@ -87,6 +87,29 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Indicator page: the answer is on the first screen.** One IP used to
+  be about four screens tall with the evidence table on the last one.
+  The page now opens with a verdict line (score, tier, how many sources
+  flag it and the strongest one), one line of context (place, network,
+  reverse DNS, ports; registrar and age for a domain; CVSS, EPSS and KEV
+  for a CVE) and the evidence table. Analyst tools, the radar, the map,
+  type detail, history, screenshots and related indicators are collapsed
+  sections that load only when opened and remember whether you left them
+  open. On the seeded test IP: 3,007 px down to 852 px, evidence table
+  from 2,337 px down to 406 px.
+- **One Indicators tab instead of Batch, Search and the Watch history.**
+  Three tabs listed the same indicators three ways. Indicators is one
+  table of everything stored locally: search and filters (as Search had),
+  "+ ADD INDICATORS" for pasting a list or importing STIX / CSV (as Batch
+  had), and a `change` column with a `|Δ| ≥ 20` filter (what the Watch
+  history showed), refreshed when a score is recorded. Watch keeps the
+  watchlist. Keys: `g i` (`g b` and `g f` still go there). The search
+  endpoint gains `min_change` and a `change` field per row; the MCP
+  `search_cache` rows carry `change` too.
+  Removed with the old layout: the animated score counter, the draggable
+  two-column split, and the Batch table's "sources flagged" and
+  heuristics columns (open the indicator to see them).
+
 - **OTX: pulses are a soft vote, not attribution.** A pulse can be written
   by anyone and its `adversary` field is free text; one such pulse scored a
   whitelisted, top-ranked documentation domain 90. Now: an indicator OTX

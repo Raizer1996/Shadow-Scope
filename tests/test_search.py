@@ -118,6 +118,59 @@ def test_structured_filters(db):
     assert _values(since_days=1)[0] == "203.0.113.10" and len(_values(since_days=1)) == 5
 
 
+def _snapshot(ioc_id, score, version=2):
+    """Append one score-history point directly (the writer skips repeats made within its dedup window)."""
+    conn = _db.get_db_connection()
+    conn.execute("INSERT INTO score_history (ioc_id, score, recorded_at, score_version) "
+                 "VALUES (?, ?, datetime('now'), ?)", (ioc_id, score, version))
+    conn.execute("UPDATE iocs SET last_score = ? WHERE id = ?", (score, ioc_id))
+    conn.commit()
+    conn.close()
+
+
+def test_rows_say_how_far_the_score_last_moved(db):
+    by = {row["ioc"]: row for row in _find()["rows"]}
+    assert all(row["change"] is None for row in by.values())        # one snapshot each: nothing to compare
+    _snapshot(db["evil.example"], 95)                                # 70 -> 95
+    _snapshot(db["198.51.100.5"], 5)                                 # 10 -> 5
+    _snapshot(db["203.0.113.10"], 90)                                # 90 -> 90
+    by = {row["ioc"]: row for row in _find()["rows"]}
+    assert by["evil.example"]["change"] == 25 and by["evil.example"]["score"] == 95
+    assert by["198.51.100.5"]["change"] == -5
+    assert by["203.0.113.10"]["change"] == 0
+    assert by["192.0.2.77"]["change"] is None                        # never scored
+
+
+def test_min_change_keeps_moves_in_either_direction(db):
+    _snapshot(db["evil.example"], 95)                                # +25
+    _snapshot(db["203.0.113.10"], 60)                                # -30
+    _snapshot(db["198.51.100.5"], 15)                                # +5
+    assert sorted(_values(min_change=20)) == ["203.0.113.10", "evil.example"]
+    assert _values(min_change=30) == ["203.0.113.10"]
+    assert _find(min_change=20)["total"] == 2
+    assert _values(min_change=20, type="domain") == ["evil.example"]
+    assert client.get("/api/ui/search", params={"min_change": 0}).status_code == 422
+    assert client.get("/api/ui/search", params={"min_change": 101}).status_code == 422
+
+
+def test_a_formula_change_is_not_a_score_move(db):
+    ioc_id = _db.add_or_update_ioc("old.example", "domain")
+    _snapshot(ioc_id, 20, version=None)                              # written before score v2
+    _snapshot(ioc_id, 80, version=2)                                 # first v2 point
+    row = next(r for r in _find(q="old.example")["rows"])
+    assert row["change"] is None
+    assert "old.example" not in _values(min_change=20)
+    _snapshot(ioc_id, 50, version=2)
+    assert next(r for r in _find(q="old.example")["rows"])["change"] == -30
+
+
+def test_min_change_can_be_saved_in_a_filter(db):
+    r = client.post("/api/ui/filters", json={"name": "big moves", "params": {"min_change": 20, "bogus": 1}})
+    assert r.status_code == 200, r.text
+    saved = {f["name"]: f["params"] for f in client.get("/api/ui/filters").json()}
+    assert saved["big moves"] == {"min_change": 20}
+
+
 def test_sort_limit_offset(db):
     assert _values(sort="value")[:2] == ["192.0.2.77", "198.51.100.5"]
     page = _find(limit=2, offset=2)

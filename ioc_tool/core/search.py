@@ -32,6 +32,16 @@ _TERM_RE = re.compile(r'"([^"]+)"|(\S+)')
 _CASE_SQL = "(SELECT t.case_name FROM ioc_tags t WHERE t.ioc_id = i.id AND t.case_name IS NOT NULL LIMIT 1)"
 _NOTES_SQL = "(SELECT COUNT(*) FROM ioc_notes n WHERE n.ioc_id = i.id)"
 _WATCH_SQL = "EXISTS (SELECT 1 FROM watchlist w WHERE w.ioc_id = i.id)"
+# Last recorded step in the score history: newest snapshot minus the one
+# before it. Only snapshots made by the same score formula are compared, so
+# a formula change never shows up as a jump. NULL with fewer than two.
+_CHANGE_SQL = (
+    "(SELECT a.score - b.score FROM score_history a JOIN score_history b "
+    "ON b.ioc_id = a.ioc_id AND b.id < a.id "
+    "AND COALESCE(b.score_version, 1) = COALESCE(a.score_version, 1) "
+    "WHERE a.id = (SELECT MAX(h.id) FROM score_history h WHERE h.ioc_id = i.id) "
+    "ORDER BY b.id DESC LIMIT 1)"
+)
 
 # (label shown to the user, SQL that is true when the bound pattern matches)
 _FIELD_MATCHERS: tuple[tuple[str, str], ...] = (
@@ -82,6 +92,7 @@ def search(
     watched: bool | None = None,
     has_notes: bool | None = None,
     since_days: int | None = None,
+    min_change: int | None = None,
     deep: bool = True,
     sort: str = "score",
     limit: int = 100,
@@ -90,7 +101,10 @@ def search(
     """Run a search. Returns ``{"total", "terms", "rows"}``.
 
     ``verdict`` / ``case`` accept a concrete value, ``"any"`` (has one) or
-    ``"none"`` (has none). Unknown ``sort`` falls back to score order.
+    ``"none"`` (has none). ``min_change`` keeps indicators whose score moved
+    by at least that much, up or down, at its last recorded step. Unknown
+    ``sort`` falls back to score order. Each row carries ``change`` (that
+    step; ``None`` with fewer than two snapshots).
     """
     terms = parse_terms(q)
     matchers = _FIELD_MATCHERS + ((_DEEP_MATCHER,) if deep else ())
@@ -136,6 +150,9 @@ def search(
     if since_days is not None and since_days > 0:
         params["since"] = (datetime.now() - timedelta(days=int(since_days))).isoformat(sep=" ")
         where.append("i.last_seen >= :since")
+    if min_change is not None and min_change > 0:
+        params["chg"] = int(min_change)
+        where.append(f"ABS(COALESCE({_CHANGE_SQL}, 0)) >= :chg")
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     order = SORTS.get(sort, SORTS["score"])
@@ -144,7 +161,8 @@ def search(
         total = int(conn.execute(f"SELECT COUNT(*) AS n FROM iocs i{where_sql}", params).fetchone()["n"])
         rows = [dict(r) for r in conn.execute(
             f"SELECT i.id, i.value, i.type, i.last_score, i.last_seen, i.verdict, "
-            f"{_CASE_SQL} AS case_name, {_NOTES_SQL} AS notes, {_WATCH_SQL} AS watched "
+            f"{_CASE_SQL} AS case_name, {_NOTES_SQL} AS notes, {_WATCH_SQL} AS watched, "
+            f"{_CHANGE_SQL} AS change "
             f"FROM iocs i{where_sql} ORDER BY {order} LIMIT :lim OFFSET :off",
             {**params, "lim": max(1, min(int(limit), 500)), "off": max(0, int(offset))},
         ).fetchall()]
@@ -176,6 +194,7 @@ def search(
                 "score": int(last_score) if last_score is not None else None,
                 "tier": (score.risk_tier(last_score, database.get_last_opinions(r["id"]))
                          if last_score is not None else None),
+                "change": int(r["change"]) if r["change"] is not None else None,
                 "verdict": r["verdict"],
                 "case": r["case_name"],
                 "watched": bool(r["watched"]),
