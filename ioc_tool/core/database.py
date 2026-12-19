@@ -1138,6 +1138,55 @@ def clear_enrichments(
     return max(0, removed)
 
 
+# What belongs to one indicator, child tables first. ``user_lists`` is not
+# here on purpose: a block/allow entry is a rule about a pattern, not a
+# record of this indicator, and it stays until the person removes it.
+_IOC_CHILD_TABLES: tuple[tuple[str, str], ...] = (
+    ("fields", "enrichment_fields"),
+    ("enrichments", "enrichments"),
+    ("notes", "ioc_notes"),
+    ("tags", "ioc_tags"),
+    ("history", "score_history"),
+    ("watch", "watchlist"),
+)
+
+
+def ioc_footprint(ioc_id: int) -> dict[str, int]:
+    """How many rows each table holds for one indicator (what a delete removes)."""
+    conn = get_db_connection()
+    try:
+        return {
+            label: int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE ioc_id = ?", (ioc_id,)).fetchone()[0])
+            for label, table in _IOC_CHILD_TABLES
+        }
+    finally:
+        conn.close()
+
+
+def delete_ioc(value: str) -> dict[str, int] | None:
+    """Remove an indicator and everything stored about it, in one transaction.
+
+    Source answers, the search index, notes, tags and case membership, score
+    history, the watch entry, the verdict and the indicator row itself.
+    Returns the number of rows removed per table, or ``None`` when the
+    indicator is not stored. Block/allow list entries are not touched.
+    """
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id FROM iocs WHERE value = ?", (value,)).fetchone()
+        if row is None:
+            return None
+        ioc_id = int(row[0])
+        removed: dict[str, int] = {}
+        with conn:
+            for label, table in _IOC_CHILD_TABLES:
+                removed[label] = max(0, conn.execute(f"DELETE FROM {table} WHERE ioc_id = ?", (ioc_id,)).rowcount)
+            conn.execute("DELETE FROM iocs WHERE id = ?", (ioc_id,))
+        return removed
+    finally:
+        conn.close()
+
+
 def cache_stats() -> dict:
     """Return a snapshot of the enrichment cache for the active workspace.
 

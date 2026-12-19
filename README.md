@@ -20,7 +20,7 @@
   - **IPQualityScore** — Fraud and risk scoring
   - **IPinfo** — Organization and ASN details
   - **Tor Detection** — Identifies active Tor exit nodes
-  - **WHOIS** — Domain creation dates and registrar info
+  - **WHOIS** — Domain creation dates and registrar info, read over RDAP (HTTPS, from the domain's own registry); WHOIS on port 43 only for TLDs without RDAP
   - **URLhaus** — abuse.ch malicious URL database (free abuse.ch Auth-Key)
   - **ThreatFox (abuse.ch)** — fresh community-shared IOCs (free abuse.ch Auth-Key)
   - **MalwareBazaar (abuse.ch)** — hash → malware family + sample metadata (free abuse.ch Auth-Key)
@@ -177,7 +177,7 @@ The MCP server reads the **same** `.env` and cache as the CLI and the dashboard 
 the per-user home when installed, `SHADOWSCOPE_HOME` overrides). If `list_sources` shows keyed sources as not
 configured, check that file — a repeated key is reported in `_env_warnings`.
 
-Exposes `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats`, `triage` (ranks the indicators of a pasted text from local data only) plus the local-only analyst tools `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list` over stdio, running the same pipeline and cache as the CLI (no REST server required).
+Exposes `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats`, `triage` (ranks the indicators of a pasted text from local data only) plus the local-only analyst tools `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `record` (verdict, note and case in one call), `list_cases`, `watchlist`, `user_list`, `delete_ioc` over stdio, running the same pipeline and cache as the CLI (no REST server required).
 
 **Enrich a single IOC** (IP / domain / URL / hash / CVE)
 
@@ -246,6 +246,15 @@ python3 -m ioc_tool.main shodan 1.1.1.1
 ```bash
 python3 -m ioc_tool.main show 8.8.8.8
 ```
+
+**Ask only some sources** — refresh one answer without spending the rest
+
+```bash
+python3 -m ioc_tool.main enrich 44d88612fea8a8f36de82e1278abb02f --only virustotal
+python3 -m ioc_tool.main enrich suspicious.example --only otx,urlscan --no-cache
+```
+
+Only the named sources are contacted. Every other source shows its last stored answer, and the score covers all of it.
 
 **Triage** — which of the indicators in this log matter? Local data only, nothing is sent
 

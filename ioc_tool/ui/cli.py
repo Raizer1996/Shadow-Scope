@@ -663,6 +663,17 @@ def handle_enrich(args: argparse.Namespace) -> None:
     if getattr(args, 'deep', False):
         wait_opt['deep'] = True
     deep_opt: dict[str, Any] = {'deep': True} if getattr(args, 'deep', False) else {}
+    only_raw = getattr(args, 'only', None)
+    if only_raw:
+        only_names, only_unknown = enrich.resolve_only(only_raw)
+        if only_unknown or not only_names:
+            err_console.print(
+                f"[red]--only: no such source: {', '.join(only_unknown) or '(none given)'}[/red]\n"
+                f"[dim]Sources: {', '.join(enrich.SOURCE_NAMES)}[/dim]"
+            )
+            sys.exit(2)
+        wait_opt['only'] = only_names
+        deep_opt['only'] = only_names
     machine_readable = want_json or want_csv or want_stix or want_md
     msg_console = err_console if machine_readable else console
 
@@ -855,6 +866,12 @@ def handle_enrich(args: argparse.Namespace) -> None:
             console.print(
                 "[dim]Some sources were rate-limited. Run again to fetch only what is missing "
                 "(the rest is cached), or add --wait to queue for them.[/dim]"
+            )
+        only_named = next((res.get('only') for res in results if res.get('only')), None)
+        if only_named:
+            msg_console.print(
+                f"[dim]Asked only: {', '.join(only_named)}. Every other source shows its last stored "
+                "answer (or nothing when it was never asked); the score covers all of it.[/dim]"
             )
         held_note = _held_note(results)
         if held_note:
@@ -1484,6 +1501,27 @@ def handle_cache(args: argparse.Namespace) -> None:
         console.print(f"[green]Cleared[/green] {removed} row(s)")
         return
 
+    if action == 'delete':
+        raw = defang_mod.refang(str(args.ioc or "").strip())
+        ioc_type = parser.detect_type(raw)
+        value = parser.normalize_value(raw, ioc_type) if ioc_type != 'unknown' else raw
+        ioc_id = database.get_ioc_id(value)
+        if ioc_id is None:
+            err_console.print(f"[yellow]Not stored: {value}[/yellow]")
+            sys.exit(1)
+        holds = database.ioc_footprint(int(ioc_id))
+        detail = ", ".join(f"{n} {label}" for label, n in holds.items() if n) or "no other rows"
+        if not getattr(args, 'yes', False):
+            console.print(f"[red]About to delete {value} and everything stored about it ({detail}).[/red]")
+            console.print("[dim]This cannot be undone. Block/allow list entries are kept.[/dim]")
+            confirm = Prompt.ask("Proceed?", choices=["y", "n"], default="n")
+            if confirm != "y":
+                console.print("[dim]Aborted — nothing deleted.[/dim]")
+                return
+        database.delete_ioc(value)
+        console.print(f"[green]Deleted[/green] {value} ({detail})")
+        return
+
     if action == 'reindex':
         # Pure side-table rebuild — does not touch enrichments. Safe to
         # run any time the extractor logic changes or the index gets out
@@ -1494,7 +1532,7 @@ def handle_cache(args: argparse.Namespace) -> None:
 
     # No action → show help.
     console.print(
-        "[yellow]cache: pick a subcommand — stats | prune | clear | reindex[/yellow]"
+        "[yellow]cache: pick a subcommand — stats | prune | clear | delete | reindex[/yellow]"
     )
 
 
@@ -1816,6 +1854,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=_DEEP_HELP,
     )
     p_enrich.add_argument(
+        '--only',
+        default=None,
+        metavar='SOURCES',
+        help=(
+            'Ask only these sources (comma-separated, e.g. virustotal,otx). Every other source '
+            'contributes its last stored answer and is not contacted; local checks always run'
+        ),
+    )
+    p_enrich.add_argument(
         '--webhook',
         default=None,
         help=(
@@ -1919,6 +1966,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help='Skip the confirmation prompt',
     )
+
+    p_cache_delete = cache_sub.add_parser(
+        'delete',
+        help='Remove one indicator and everything stored about it (answers, notes, history, verdict)',
+    )
+    p_cache_delete.add_argument('ioc', help='The indicator to remove (defanged input is fine)')
+    p_cache_delete.add_argument('--yes', action='store_true', default=False, help='Skip the confirmation prompt')
 
     cache_sub.add_parser(
         'reindex',

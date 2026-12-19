@@ -877,6 +877,9 @@ def ui_sources() -> dict[str, Any]:
         "env_warnings": env_warnings,
         # Local copies of the abuse.ch dumps: present, row count, age.
         "feeds": {"mode": feeds.mode(), "items": feeds.status()},
+        # Can the local model write a summary (server up, model installed)?
+        # The dashboard hides its summary checkbox when it cannot.
+        "llm": llm_mod.state(),
         "sources": sources,
         "total": len(sources),
         "ok": sum(1 for s in sources if s["status"] in ("ok", "local")),
@@ -1416,6 +1419,20 @@ def _require_ioc_id(raw: str) -> tuple[int, str]:
     return ioc_id, value
 
 
+@app.delete("/api/ui/ioc", dependencies=[Depends(require_token)])
+def ui_ioc_delete(ioc: str = Query(..., min_length=1, description="Stored indicator to remove")) -> dict[str, Any]:
+    """Remove one indicator and everything stored about it. Cannot be undone.
+
+    Source answers, notes, case membership, score history, the watch entry
+    and the verdict go with it. Block/allow list entries stay.
+    """
+    _, value = _require_ioc_id(ioc)
+    removed = database.delete_ioc(value)
+    if removed is None:
+        raise HTTPException(status_code=404, detail=f"IOC {value!r} not found in cache")
+    return {"ioc": value, "deleted": True, "removed": removed}
+
+
 @app.get("/api/ui/related", dependencies=[Depends(require_token)])
 def ui_related(
     ioc: str = Query(..., min_length=1, description="Cached IOC to find relatives of"),
@@ -1461,7 +1478,7 @@ _FILTER_KEYS = ("q", "type", "min_score", "max_score", "verdict", "case",
 
 @app.get("/api/ui/search", dependencies=[Depends(require_token)])
 def ui_search(
-    q: str | None = Query(None, max_length=500, description="Free text; every word must match somewhere"),
+    q: str | None = Query(None, max_length=500, description="Free text; every word must match somewhere, as a whole word (a * at an end lifts that)"),
     type: str | None = Query(None, max_length=80, description="Comma-separated IOC types"),
     min_score: int | None = Query(None, ge=0, le=100),
     max_score: int | None = Query(None, ge=0, le=100),
@@ -1471,7 +1488,7 @@ def ui_search(
     has_notes: bool | None = Query(None),
     since_days: int | None = Query(None, ge=1, le=3650, description="Seen within the last N days"),
     min_change: int | None = Query(None, ge=1, le=100, description="Score moved by at least this much at its last step"),
-    deep: bool = Query(True, description="Also scan the raw text of cached source answers"),
+    deep: bool = Query(False, description="Also scan the raw text of cached source answers"),
     sort: str = Query("score"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
