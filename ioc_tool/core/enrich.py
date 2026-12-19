@@ -337,6 +337,15 @@ def _run_source(
       to the cache so subsequent calls without the flag benefit from the
       new row.
     """
+    if _left_out(display_name):
+        # ``only`` named other sources: this one is not asked. Its last
+        # stored answer still counts, whatever its age, so the composite
+        # stays the whole picture rather than the named sources alone.
+        stored = database.get_latest_enrichment(ioc_id, source_key)
+        if not stored:
+            return None
+        return (display_name, json.loads(stored['data']), stored['score'], not info_only)
+
     if not (no_cache or no_cache_ctx.get()):
         cached = database.get_latest_enrichment(ioc_id, source_key)
         if cached and not should_refresh(cached['timestamp']):
@@ -415,7 +424,54 @@ def spend_policy() -> str:
 
 
 def _staging_enabled() -> bool:
-    return spend_policy() == 'staged' and not deep_ctx.get()
+    # With ``only`` the caller named the sources to ask: nothing is held back.
+    return spend_policy() == 'staged' and not deep_ctx.get() and only_ctx.get() is None
+
+
+# ---------------------------------------------------------------------------
+# ``only``: ask the named sources, take the rest from the cache
+# ---------------------------------------------------------------------------
+
+# Every source a lookup can run, by the name results carry.
+SOURCE_NAMES: tuple[str, ...] = (
+    'VirusTotal', 'AbuseIPDB', 'TOR', 'Shodan', 'IPQS', 'IPinfo', 'rDNS', 'PDNS', 'Censys',
+    'AbstractAPI', 'GreyNoise', 'URLhaus', 'ThreatFox', 'OTX', 'URLscan', 'Pulsedive',
+    'MalwareBazaar', 'URL', 'Email', 'YARAify', 'Feodo', 'SSLBL', 'crt.sh', 'WHOIS', 'ASN',
+    'NVD', 'EPSS', 'KEV',
+)
+# Checked on this machine (downloaded lists, the indicator's own shape). The
+# indicator never leaves it; at most a public list is downloaded again. So
+# ``only`` never switches them off.
+LOCAL_SOURCES = frozenset({'TOR', 'Feodo', 'SSLBL', 'KEV', 'URL', 'Email'})
+_SOURCE_ALIASES = {'vt': 'VirusTotal', 'crtsh': 'crt.sh', 'bazaar': 'MalwareBazaar'}
+
+# The sources named for the current call, lower-cased; ``None`` = all of them.
+only_ctx: ContextVar[frozenset[str] | None] = ContextVar("only_ctx", default=None)
+
+
+def resolve_only(names: Any) -> tuple[list[str], list[str]]:
+    """``(known source names, names nobody knows)`` from a list or a comma-separated string."""
+    if isinstance(names, str):
+        names = names.split(',')
+    by_lower = {name.lower(): name for name in SOURCE_NAMES}
+    known: list[str] = []
+    unknown: list[str] = []
+    for raw in names or ():
+        word = str(raw).strip()
+        if not word:
+            continue
+        name = by_lower.get(_SOURCE_ALIASES.get(word.lower(), word).lower())
+        if name is None:
+            unknown.append(word)
+        elif name not in known:
+            known.append(name)
+    return known, unknown
+
+
+def _left_out(display_name: str) -> bool:
+    """True when ``only`` is set and this source was not named (and is not local)."""
+    only = only_ctx.get()
+    return only is not None and display_name not in LOCAL_SOURCES and display_name.lower() not in only
 
 
 def _cached_source(
@@ -828,6 +884,7 @@ async def enrich_ioc_async(
     no_cache: bool = False,
     wait: float | None = None,
     deep: bool = False,
+    only: Any = None,
 ) -> dict:
     """Run every applicable enrichment source for ``value`` in parallel.
 
@@ -848,7 +905,20 @@ async def enrich_ioc_async(
     (see ``SCARCE_SOURCES``); by default they are asked only when their
     answer can still matter, and the ones left out are listed under
     ``held``.
+
+    ``only`` (source names, see ``SOURCE_NAMES``) asks just those sources.
+    Every other one contributes its last stored answer, whatever its age,
+    and is never contacted; local checks (``LOCAL_SOURCES``) always run. The
+    composite is computed over all of it, and the result lists the named
+    sources under ``only``. Unknown names raise ``ValueError``.
     """
+    named: list[str] = []
+    if only:
+        named, unknown = resolve_only(only)
+        if unknown or not named:
+            raise ValueError(
+                f"unknown source(s): {', '.join(unknown) or '(none given)'}; known: {', '.join(SOURCE_NAMES)}"
+            )
     # Opportunistic cache janitor — bounded to one age-prune per process per
     # workspace per day. Silent on failure so this can't break enrichment.
     maybe_auto_prune()
@@ -857,17 +927,23 @@ async def enrich_ioc_async(
     priority_token = ratelimit.priority_ctx.set(spend_priority(ioc_type))
     patience_token = http.patience_ctx.set(float(wait)) if wait and wait > 0 else None
     deep_token = deep_ctx.set(True) if deep else None
+    only_token = only_ctx.set(frozenset(name.lower() for name in named)) if named else None
     # Fresh rate-limit ledger for this fan-out. Any module hitting a 429
     # via core.http will record its source key here; the failover hook
     # in _enrich_ioc_inner reads the ledger after gather.
     ledger_token = http.rate_limited_ctx.set(set())
     failures_token = http.failures_ctx.set({})
     try:
-        return await _enrich_ioc_inner(value, ioc_type)
+        result = await _enrich_ioc_inner(value, ioc_type)
+        if named and isinstance(result, dict):
+            result['only'] = named
+        return result
     finally:
         http.rate_limited_ctx.reset(ledger_token)
         http.failures_ctx.reset(failures_token)
         ratelimit.priority_ctx.reset(priority_token)
+        if only_token is not None:
+            only_ctx.reset(only_token)
         if deep_token is not None:
             deep_ctx.reset(deep_token)
         if patience_token is not None:
@@ -1636,6 +1712,7 @@ async def enrich_ioc_stream(
 
 def enrich_ioc(
     value: str, ioc_type: str, *, no_cache: bool = False, wait: float | None = None, deep: bool = False,
+    only: Any = None,
 ) -> dict:
     """Sync wrapper: drives :func:`enrich_ioc_async` via :func:`asyncio.run`.
 
@@ -1645,7 +1722,7 @@ def enrich_ioc(
     from the SQLite cache, matching the ``--no-cache`` CLI flag; ``wait``
     matches ``--wait``.
     """
-    return asyncio.run(enrich_ioc_async(value, ioc_type, no_cache=no_cache, wait=wait, deep=deep))
+    return asyncio.run(enrich_ioc_async(value, ioc_type, no_cache=no_cache, wait=wait, deep=deep, only=only))
 
 
 def spend_order(iocs: list[tuple[str, str]]) -> list[int]:
@@ -1663,6 +1740,7 @@ async def enrich_many_async(
     wait: float | None = None,
     deep: bool = False,
     on_progress: Callable[[int, int, dict | None], None] | None = None,
+    only: Any = None,
 ) -> list[dict]:
     """Enrich a batch of (value, ioc_type) pairs in parallel.
 
@@ -1701,6 +1779,13 @@ async def enrich_many_async(
         options['wait'] = wait
     if deep:
         options['deep'] = True
+    if only:
+        named, unknown = resolve_only(only)
+        if unknown or not named:        # before any work starts, not once per indicator
+            raise ValueError(
+                f"unknown source(s): {', '.join(unknown) or '(none given)'}; known: {', '.join(SOURCE_NAMES)}"
+            )
+        options['only'] = named
     # Scarce requests reach the limiter in spend order (see _SpendTurns).
     turns = _SpendTurns([spend_priority(ioc_type) for _, ioc_type in iocs])
 
@@ -1752,8 +1837,9 @@ def enrich_many(
     wait: float | None = None,
     deep: bool = False,
     on_progress: Callable[[int, int, dict | None], None] | None = None,
+    only: Any = None,
 ) -> list[dict]:
     """Sync wrapper for :func:`enrich_many_async` — used by the bulk CLI path."""
     return asyncio.run(enrich_many_async(
-        iocs, no_cache=no_cache, wait=wait, deep=deep, on_progress=on_progress,
+        iocs, no_cache=no_cache, wait=wait, deep=deep, on_progress=on_progress, only=only,
     ))

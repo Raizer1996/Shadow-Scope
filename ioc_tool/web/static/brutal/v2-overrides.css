@@ -46,15 +46,6 @@
 .mt-id { color: var(--ink) !important; }
 .mitre-tech:hover { border-color: var(--chrome-on) !important; }
 
-/* Ticker prefix: orange block → ink block (label still readable, no longer
-   competes with the live data inside the track). Keep the heartbeat dot
-   as the one accent-bearing element so "live" reads at a glance. */
-.ticker-prefix {
-  background: var(--ink) !important;
-  color: var(--bg) !important;
-}
-.ticker-pulse { background: var(--accent) !important; }
-
 /* Drawer-row "+" / source attribution etc.: accent stripe → neutral */
 .src-drawer { border-left-color: var(--chrome-2) !important; }
 .cve-desc { border-left-color: var(--chrome-2) !important; }
@@ -320,20 +311,6 @@
   border-color: var(--accent);
 }
 
-/* ───────── 9. Score-adjusted accent strip → neutral ───── */
-.score-adjusted {
-  border-top-color: var(--chrome-2) !important;
-  color: var(--ink-2) !important;
-}
-.score-adjusted button {
-  border-color: var(--ink-3) !important;
-  color: var(--ink) !important;
-}
-.score-adjusted button:hover {
-  background: var(--ink) !important;
-  color: var(--bg) !important;
-}
-
 /* ───────── 10. Status bar — remove redundant SOURCES cell
    (handled in app.jsx by hiding the cell). ───────────── */
 .statusbar .sb-cell.is-redundant { display: none !important; }
@@ -372,13 +349,6 @@
   grid-template-columns: 13ch auto auto 1fr auto auto !important;
   gap: 10px !important;
 }
-.chip-spark {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px;
-  border-left: 1px dotted var(--line);
-  border-right: 1px dotted var(--line);
-}
 .sparkline {
   display: block;
 }
@@ -397,18 +367,6 @@
 .consensus-bar span {
   width: 12px !important;
   height: 16px !important;
-}
-
-/* ───────── 17. Score 100 — scale down so 3 digits fit the box
-   Base font is 168px tuned for 2-digit values. At 100 the third digit
-   overflows the .score-block column (≈280px wide at typical hero
-   layout). Targeted shrink via the data-score attribute already set
-   on .score-num-big. Scoped to exactly "100" — every other 3-char
-   path (shouldn't exist for a 0-100 score, but defensive) is untouched. */
-.score-num-big[data-score="100"] {
-  font-size: 116px !important;
-  letter-spacing: -0.09em !important;
-  padding: 42px 0 30px !important;
 }
 
 /* ───────── 18. Source-attribution row alignment + continuous underline
@@ -642,3 +600,20 @@
 .fold-body .spider > svg { max-width: 100%; max-height: 360px; }
 .fold-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 @media (max-width: 1100px) { .fold-pair { grid-template-columns: 1fr; } }
+
+/* ── Tab strip: Watch / Cases / Lists stay under "+ MORE" while empty ───── */
+.tab-more { position: relative; display: flex; }
+.tab-more > .tab { white-space: nowrap; }
+.tab-more-menu {
+  position: absolute; top: 100%; left: 0; z-index: 60; min-width: 220px;
+  background: var(--bg-2); border: 1px solid var(--line-2);
+}
+.tab-more-item {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 16px; width: 100%;
+  padding: 8px 14px; background: transparent; border: 0; border-bottom: 1px solid var(--line);
+  color: var(--ink); font: inherit; font-size: 11px; letter-spacing: 0.14em; font-weight: 700;
+  text-align: left; cursor: pointer;
+}
+.tab-more-item:last-child { border-bottom: 0; }
+.tab-more-item:hover { background: var(--bg-3); }
+.tab-more-item .dim { font-weight: 400; letter-spacing: 0.04em; }

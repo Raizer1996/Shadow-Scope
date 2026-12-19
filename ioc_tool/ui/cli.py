@@ -14,8 +14,10 @@ from ..core import (
     database,
     enrich,
     extractor,
+    feeds,
     parser,
     paths,
+    triage,
 )
 from ..core import (
     defang as defang_mod,
@@ -31,13 +33,9 @@ from ..core import (
 )
 from ..modules import (
     abuseipdb,  # noqa: F401  (imported for side-effect parity with previous CLI)
-    filescan_io,
-    hybrid_analysis,
-    joe_sandbox,
     shodan_mod,
     vt,  # noqa: F401
 )
-from . import banner
 
 console = Console()
 # Separate console pinned to stderr — used when stdout must stay parse-clean
@@ -75,10 +73,6 @@ def check_config(quiet: bool = False) -> None:
         missing.append("VT_API_KEY (VirusTotal)")
     if not os.getenv('ABUSEIPDB_API_KEY'):
         missing.append("ABUSEIPDB_API_KEY (AbuseIPDB)")
-    if not os.getenv('HYBRID_ANALYSIS_API_KEY'):
-        missing.append("HYBRID_ANALYSIS_API_KEY (Hybrid Analysis)")
-    if not os.getenv('JOE_SANDBOX_CLOUD_API_KEY'):
-        missing.append("JOE_SANDBOX_CLOUD_API_KEY (Joe Sandbox)")
     if not os.getenv('SHODAN_API_KEY'):
         missing.append("SHODAN_API_KEY (Shodan)")
 
@@ -669,6 +663,17 @@ def handle_enrich(args: argparse.Namespace) -> None:
     if getattr(args, 'deep', False):
         wait_opt['deep'] = True
     deep_opt: dict[str, Any] = {'deep': True} if getattr(args, 'deep', False) else {}
+    only_raw = getattr(args, 'only', None)
+    if only_raw:
+        only_names, only_unknown = enrich.resolve_only(only_raw)
+        if only_unknown or not only_names:
+            err_console.print(
+                f"[red]--only: no such source: {', '.join(only_unknown) or '(none given)'}[/red]\n"
+                f"[dim]Sources: {', '.join(enrich.SOURCE_NAMES)}[/dim]"
+            )
+            sys.exit(2)
+        wait_opt['only'] = only_names
+        deep_opt['only'] = only_names
     machine_readable = want_json or want_csv or want_stix or want_md
     msg_console = err_console if machine_readable else console
 
@@ -862,6 +867,12 @@ def handle_enrich(args: argparse.Namespace) -> None:
                 "[dim]Some sources were rate-limited. Run again to fetch only what is missing "
                 "(the rest is cached), or add --wait to queue for them.[/dim]"
             )
+        only_named = next((res.get('only') for res in results if res.get('only')), None)
+        if only_named:
+            msg_console.print(
+                f"[dim]Asked only: {', '.join(only_named)}. Every other source shows its last stored "
+                "answer (or nothing when it was never asked); the score covers all of it.[/dim]"
+            )
         held_note = _held_note(results)
         if held_note:
             console.print(f"[dim]{held_note}[/dim]")
@@ -1013,156 +1024,184 @@ def handle_show(args: argparse.Namespace) -> None:
             )
 
 
-def handle_analyze(
-    args: argparse.Namespace | None = None,
-    target: str | None = None,
-    input_type: str | None = None,
-    provider: str = "4",
-) -> None:
-    """Sandbox analyze a file or URL across one or more providers.
+_TRIAGE_STYLE = {"block": "bold red", "watch": "yellow", "ignore": "green", "unknown": "dim"}
 
-    Called either with an argparse Namespace (subcommand path) or with
-    keyword arguments (interactive-mode path). Auto-detects file vs URL
-    via ``os.path.exists`` when invoked from the CLI.
+
+def _read_text(path: str) -> str:
+    """A text file, or stdin for ``-``; UTF-16 / BOM aware like ``_read_text_lines``."""
+    if path == "-":
+        return sys.stdin.read()
+    return "\n".join(_read_text_lines(path))
+
+
+def handle_triage(args: argparse.Namespace) -> None:
+    """Rank the indicators of a text from local data; ``--live`` is the explicit second step.
+
+    Without ``--live`` nothing leaves this machine: no lookup, no download,
+    no database write.
     """
-    if args is not None:
-        target = args.target
-        input_type = "file" if os.path.exists(target) else "url"
-        provider = "4"  # CLI invocation defaults to running every available provider
-
-    console.print("[bold cyan]File/URL Analysis[/bold cyan]")
-
-    # Interactive fallback: ask for input type if still missing
-    if not input_type:
-        input_type = Prompt.ask("Choose input type", choices=["file", "url", "back"], default="file")
-        if input_type == "back":
-            return
-
-    if not target:
-        target = Prompt.ask("Enter file path") if input_type == "file" else Prompt.ask("Enter URL")
-
-    if input_type == "file" and not os.path.exists(target):
-        console.print("[red]File not found[/red]")
+    try:
+        text = _read_text(args.file)
+    except OSError as exc:
+        err_console.print(f"[red]Cannot read {args.file}: {exc.strerror or exc}[/red]")
+        sys.exit(2)
+    result = triage.triage(text)
+    results = result["results"]
+    top = args.top if args.top and args.top > 0 else len(results)
+    looked_up = 0
+    if args.live:
+        wanted = [e for e in results[:top] if not e["allowlisted"]]
+        if wanted:
+            if not args.json:
+                err_console.print(f"Looking up {len(wanted)} indicator(s) at the providers…")
+            live = enrich.enrich_many([(e["ioc"], e["type"]) for e in wanted])
+            by_value = {str(r.get("ioc")).lower(): r for r in live if isinstance(r, dict)}
+            asked = {id(e) for e in wanted}
+            fresh = []
+            for entry in results:
+                answer = by_value.get(entry["ioc"].lower()) if id(entry) in asked else None
+                fresh.append(triage.apply_live(entry, answer) if answer else entry)
+            looked_up = sum(1 for e in fresh if e.get("live"))
+            results = triage.rank(fresh)
+            result["results"] = results
+            result["counts"] = {a: sum(1 for e in results if e["action"] == a) for a in triage.ACTIONS}
+            result["summary"] = triage.summarise(result)
+    shown = [dict(e) for e in results[:top]]
+    if args.defang:
+        for entry in shown:
+            entry["ioc"] = defang_mod.defang(entry["ioc"])
+            entry["why"] = defang_mod.defang(entry["why"])
+    if args.json:
+        print(json.dumps({
+            "total": result["total"],
+            "shown": len(shown),
+            "live_lookups": looked_up,
+            "counts": result["counts"],
+            "skipped": result["skipped"],
+            "local_data": result["local_data"],
+            "summary": result["summary"],
+            "results": shown,
+        }, indent=2))
         return
+    if not results:
+        console.print("No indicators found." if not result["total"] else result["summary"])
+        return
+    t = Table(title=f"Triage: top {len(shown)} of {len(results)}")
+    t.add_column("#", justify="right")
+    t.add_column("Indicator", overflow="fold")
+    t.add_column("Type")
+    t.add_column("Seen", justify="right")
+    t.add_column("Score", justify="right")
+    t.add_column("Tier")
+    t.add_column("Do")
+    t.add_column("Why", overflow="fold")
+    for i, entry in enumerate(shown, 1):
+        style = _TRIAGE_STYLE.get(entry["action"], "")
+        t.add_row(
+            str(i), entry["ioc"], entry["type"], f"x{entry['seen']}", str(entry["score"]), entry["tier"],
+            f"[{style}]{entry['action']}[/{style}]" if style else entry["action"],
+            entry["why"] or "no local data",
+        )
+    console.print(t)
+    console.print(result["summary"], markup=False)
+    if not args.live and result["counts"]["unknown"]:
+        console.print("Add --live to look the shown indicators up at the providers (spends API quota).", markup=False)
 
-    # Resolve provider selection
-    providers: list[str] = []
-    if provider == "4":
-        providers = ["hybrid", "joe", "filescan"]
-    elif provider == "1":
-        providers = ["hybrid"]
-    elif provider == "2":
-        providers = ["joe"]
-    elif provider == "3":
-        providers = ["filescan"]
+
+def _feeds_status_table() -> Table:
+    t = Table(title="Offline feeds")
+    t.add_column("Feed")
+    t.add_column("File")
+    t.add_column("Rows", justify="right")
+    t.add_column("Downloaded (UTC)")
+    t.add_column("Age (h)", justify="right")
+    t.add_column("State")
+    for row in feeds.status():
+        if not row["present"]:
+            state = "[yellow]not downloaded[/yellow]"
+        elif row["fresh"]:
+            state = "[green]fresh[/green]"
+        else:
+            state = "[yellow]stale[/yellow]"
+        t.add_row(
+            row["name"],
+            row["file"],
+            str(row["rows"]) if row["present"] else "—",
+            str(row["fetched_at"] or "—").replace("T", " ").replace("+00:00", ""),
+            str(row["age_hours"]) if row["age_hours"] is not None else "—",
+            state,
+        )
+    for row in feeds.lists_status():
+        if not row["present"]:
+            state = "[yellow]not downloaded[/yellow]"
+        elif row["fresh"]:
+            state = "[green]fresh[/green]"
+        else:
+            state = "[yellow]stale[/yellow]"
+        t.add_row(row["name"], row["file"], "—", "—",
+                  str(row["age_hours"]) if row["age_hours"] is not None else "—", state)
+    return t
+
+
+def handle_feeds(args: argparse.Namespace) -> None:
+    """Offline feeds: ``status`` (default) and ``update``.
+
+    Nothing here prints the download address or the Auth-Key: a failed
+    update shows a short reason only.
+    """
+    from ..modules import _abusech
+
+    action = getattr(args, 'feeds_action', None) or 'status'
+    as_json = bool(getattr(args, 'json', False))
+    if action == 'update':
+        names = list(getattr(args, 'feed', None) or feeds.FEEDS)
+        unknown = [name for name in names if name not in feeds.FEEDS]
+        if unknown:
+            err_console.print(f"[red]No such feed: {', '.join(unknown)}. Feeds: {', '.join(feeds.FEEDS)}[/red]")
+            sys.exit(2)
+        force = bool(getattr(args, 'force', False))
+        results = [feeds.update(name, force=force) for name in names]
+        # With no feed named, the small keyless lists (Feodo, SSLBL, Tor, KEV) too.
+        lists = feeds.update_lists(force=force) if not getattr(args, 'feed', None) else []
+        if as_json:
+            print(json.dumps({
+                "results": results, "lists": lists, "feeds": feeds.status(), "lists_state": feeds.lists_status(),
+            }, indent=2))
+        else:
+            failed_lists = [row["list"] for row in lists if not row["ok"]]
+            if failed_lists:
+                err_console.print(f"[red]Lists not updated: {', '.join(failed_lists)}[/red]")
+            for res in results:
+                name = feeds.FEEDS[res["feed"]].name
+                if res.get("skipped"):
+                    console.print(f"{name}: still fresh, not downloaded again ({res['rows']} rows). Use --force to refetch.")
+                elif res["ok"]:
+                    console.print(f"[green]{name}: updated, {res['rows']} rows[/green]")
+                else:
+                    err_console.print(f"[red]{name}: not updated: {res.get('reason')}[/red]")
+            console.print(_feeds_status_table())
+        if any(not res["ok"] for res in [*results, *lists]):
+            sys.exit(1)
+        return
+    if as_json:
+        print(json.dumps({
+            "mode": feeds.mode(),
+            "auth_key_set": _abusech.configured(),
+            "feeds": feeds.status(),
+            "lists": feeds.lists_status(),
+        }, indent=2))
+        return
+    console.print(_feeds_status_table())
+    mode = feeds.mode()
+    if mode == "off":
+        console.print("Feeds are switched off (SHADOWSCOPE_FEEDS=off): lookups do not read them.")
+    elif not _abusech.configured():
+        console.print(f"No {_abusech.ENV_VAR} set: the feeds cannot be downloaded.")
+    elif mode == "manual":
+        console.print("Updated only by `shadowscope feeds update` (SHADOWSCOPE_FEEDS=manual).")
     else:
-        console.print("\n[bold cyan]Select Analysis Provider:[/bold cyan]")
-        console.print("1. Hybrid Analysis")
-        console.print("2. Joe Sandbox")
-        console.print("3. FileScan.IO")
-        console.print("4. All")
-
-        choice = Prompt.ask("Enter choice", choices=["1", "2", "3", "4"], default="4")
-        if choice == "1":
-            providers = ["hybrid"]
-        elif choice == "2":
-            providers = ["joe"]
-        elif choice == "3":
-            providers = ["filescan"]
-        else:
-            providers = ["hybrid", "joe", "filescan"]
-
-    for prov in providers:
-        if prov == "hybrid":
-            title = "Hybrid Analysis Results"
-            func_file = hybrid_analysis.submit_file
-            func_url = hybrid_analysis.submit_url
-            style = "cyan"
-        elif prov == "joe":
-            title = "Joe Sandbox Results"
-            func_file = joe_sandbox.submit_file
-            func_url = joe_sandbox.submit_url
-            style = "magenta"
-        else:  # filescan
-            title = "FileScan.IO Results"
-            func_file = filescan_io.submit_file
-            func_url = filescan_io.submit_url
-            style = "green"
-
-        console.print(f"\n[bold {style}]--- Running {title} ---[/bold {style}]")
-
-        with console.status(f"[bold {style}]Submitting to {title}...[/bold {style}]"):
-            res = func_file(target) if input_type == "file" else func_url(target)
-
-        if "error" in res:
-            console.print(f"[red]Error: {res['error']}[/red]")
-        else:
-            console.print(Panel(str(res), title=title, border_style=style))
-
-
-def handle_tag(args: argparse.Namespace) -> None:
-    """Attach / remove / list tags on an IOC.
-
-    Three modes:
-
-    * ``--list`` (or any invocation with no --tag/--case/--remove):
-      print every tag row attached to ``ioc``.
-    * ``--remove`` with ``--tag``/``--case``: delete the matching row.
-    * default: insert (or upsert if ``--note`` differs) a tag row.
-    """
-    if not getattr(args, 'ioc', None):
-        console.print("[yellow]Usage: shadowscope tag <ioc> [--tag X] [--case Y] [--note Z] [--list|--remove][/yellow]")
-        return
-
-    database.init_db()
-    ioc_id = database.get_ioc_id(args.ioc)
-    if ioc_id is None:
-        # Auto-create the IOC row so analysts can pre-tag before enriching.
-        ioc_type = parser.detect_type(args.ioc)
-        if ioc_type == 'unknown':
-            console.print(f"[red]Cannot tag — unable to detect IOC type for {args.ioc}[/red]")
-            return
-        ioc_id = database.add_or_update_ioc(args.ioc, ioc_type)
-
-    if args.list or (not args.tag and not args.case and not args.remove):
-        rows = database.get_tags_for_ioc(ioc_id)
-        if not rows:
-            console.print(f"[dim]No tags attached to {args.ioc}[/dim]")
-            return
-        from rich.table import Table
-        t = Table(title=f"Tags for {args.ioc}")
-        t.add_column("Tag")
-        t.add_column("Case")
-        t.add_column("Note")
-        t.add_column("Created")
-        for row in rows:
-            t.add_row(
-                row.get('tag') or '',
-                row.get('case_name') or '',
-                row.get('note') or '',
-                str(row.get('created') or ''),
-            )
-        console.print(t)
-        return
-
-    if args.remove:
-        deleted = database.remove_tag(ioc_id, args.tag, args.case)
-        if deleted:
-            console.print(f"[green]Removed {deleted} tag row(s) from {args.ioc}[/green]")
-        else:
-            console.print(f"[yellow]No matching tag row found on {args.ioc}[/yellow]")
-        return
-
-    if not args.tag and not args.case:
-        console.print("[yellow]Pass at least --tag or --case to attach a label[/yellow]")
-        return
-    database.tag_ioc(ioc_id, tag=args.tag, case=args.case, note=args.note)
-    parts = []
-    if args.tag:
-        parts.append(f"tag={args.tag}")
-    if args.case:
-        parts.append(f"case={args.case}")
-    console.print(f"[green]Attached {', '.join(parts)} to {args.ioc}[/green]")
+        console.print("Kept fresh in the background while the dashboard or the MCP server runs; "
+                      "`shadowscope feeds update` fetches them now.")
 
 
 def handle_cases(args: argparse.Namespace) -> None:
@@ -1323,43 +1362,6 @@ def handle_diff(args: argparse.Namespace) -> None:
     console.print(t)
 
 
-def handle_workspaces(args: argparse.Namespace) -> None:
-    """List every workspace DB on disk, with row counts + sizes.
-
-    The currently-active workspace is marked with an arrow — useful when
-    analysts forget which `--workspace` they're operating on.
-    """
-    rows = database.list_workspaces()
-    if not rows:
-        console.print("[dim]No workspaces yet — run `shadowscope enrich ...` to create the default.[/dim]")
-        return
-
-    active_path = database.DB_PATH
-    from rich.table import Table
-    t = Table(title="ShadowScope workspaces")
-    t.add_column("Active")
-    t.add_column("Name")
-    t.add_column("IOCs", justify="right")
-    t.add_column("Size (KB)", justify="right")
-    t.add_column("Path")
-    for row in rows:
-        # Count IOCs without disrupting the active DB pointer.
-        path = row['path']
-        count = 0
-        try:
-            import sqlite3 as _sql
-            with _sql.connect(path) as _c:
-                cur = _c.cursor()
-                cur.execute("SELECT COUNT(*) FROM iocs")
-                count = int(cur.fetchone()[0])
-        except Exception:
-            count = 0
-        active = "▸" if path == active_path else ""
-        size_kb = max(1, row['size'] // 1024)
-        t.add_row(active, row['name'], str(count), str(size_kb), path)
-    console.print(t)
-
-
 def _parse_duration_days(spec: str) -> float:
     """Parse retention specs like ``30``, ``30d``, ``12h`` → fractional days.
 
@@ -1499,6 +1501,27 @@ def handle_cache(args: argparse.Namespace) -> None:
         console.print(f"[green]Cleared[/green] {removed} row(s)")
         return
 
+    if action == 'delete':
+        raw = defang_mod.refang(str(args.ioc or "").strip())
+        ioc_type = parser.detect_type(raw)
+        value = parser.normalize_value(raw, ioc_type) if ioc_type != 'unknown' else raw
+        ioc_id = database.get_ioc_id(value)
+        if ioc_id is None:
+            err_console.print(f"[yellow]Not stored: {value}[/yellow]")
+            sys.exit(1)
+        holds = database.ioc_footprint(int(ioc_id))
+        detail = ", ".join(f"{n} {label}" for label, n in holds.items() if n) or "no other rows"
+        if not getattr(args, 'yes', False):
+            console.print(f"[red]About to delete {value} and everything stored about it ({detail}).[/red]")
+            console.print("[dim]This cannot be undone. Block/allow list entries are kept.[/dim]")
+            confirm = Prompt.ask("Proceed?", choices=["y", "n"], default="n")
+            if confirm != "y":
+                console.print("[dim]Aborted — nothing deleted.[/dim]")
+                return
+        database.delete_ioc(value)
+        console.print(f"[green]Deleted[/green] {value} ({detail})")
+        return
+
     if action == 'reindex':
         # Pure side-table rebuild — does not touch enrichments. Safe to
         # run any time the extractor logic changes or the index gets out
@@ -1509,7 +1532,7 @@ def handle_cache(args: argparse.Namespace) -> None:
 
     # No action → show help.
     console.print(
-        "[yellow]cache: pick a subcommand — stats | prune | clear | reindex[/yellow]"
+        "[yellow]cache: pick a subcommand — stats | prune | clear | delete | reindex[/yellow]"
     )
 
 
@@ -1617,19 +1640,10 @@ def handle_serve(args: argparse.Namespace) -> None:
         uvicorn.run(app, host=args.host, port=args.port)
 
 
-def handle_shodan(
-    args: argparse.Namespace | None = None,
-    target: str | None = None,
-) -> None:
-    """Shodan-only host lookup. Accepts an argparse Namespace or a bare target string."""
-    if args is not None:
-        target = args.target
-
-    console.print("[bold cyan]Shadow OSINT (Shodan)[/bold cyan]")
-    if not target:
-        target = Prompt.ask("Enter Target IP")
-
-    with console.status("[bold green]Scanning Shadow Realm...[/bold green]"):
+def handle_shodan(args: argparse.Namespace) -> None:
+    """Shodan-only host lookup for one IP."""
+    target = args.target
+    with console.status(f"[bold green]Asking Shodan about {target}...[/bold green]"):
         res = shodan_mod.host_search(target)
 
     if "error" in res:
@@ -1685,41 +1699,6 @@ def handle_shodan(
 
 
 # ---------------------------------------------------------------------------
-# Interactive mode
-# ---------------------------------------------------------------------------
-
-
-def interactive_mode() -> None:
-    while True:
-        console.print("\n[bold cyan]Select Mode:[/bold cyan]")
-        console.print("1. IOC Checker (Enrichment)")
-        console.print("2. File/Link Analysis (Multi-Sandbox)")
-        console.print("3. Shadow OSINT (Shodan)")
-        console.print("4. Exit")
-
-        choice = Prompt.ask("Enter choice", choices=["1", "2", "3", "4"])
-
-        if choice == "1":
-            target = Prompt.ask("Enter IOC (or path to file)")
-            if os.path.exists(target):
-                console.print(f"[dim]Detected file: {target}[/dim]")
-                ns = argparse.Namespace(ioc=None, file=target)
-            else:
-                ns = argparse.Namespace(ioc=target, file=None)
-            handle_enrich(ns)
-
-        elif choice == "2":
-            handle_analyze()
-
-        elif choice == "3":
-            handle_shodan()
-
-        elif choice == "4":
-            console.print("[bold green]Closing Secure Uplink...[/bold green]")
-            break
-
-
-# ---------------------------------------------------------------------------
 # Argparse plumbing
 # ---------------------------------------------------------------------------
 
@@ -1762,11 +1741,11 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the top-level argparse parser with all subcommands.
 
     Factored out so tests can exercise parser construction and --help
-    without touching the rest of the CLI surface (banner, DB init, etc.).
+    without touching the rest of the CLI surface (DB init, etc.).
     """
     parser_arg = argparse.ArgumentParser(
         prog="shadowscope",
-        description="ShadowScope — terminal IOC enrichment & sandbox CLI",
+        description="ShadowScope — IOC enrichment from the terminal",
     )
     parser_arg.add_argument(
         '--defang',
@@ -1779,12 +1758,6 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=False,
         help='Append an LLM-generated natural-language verdict (requires local Ollama)',
-    )
-    parser_arg.add_argument(
-        '--workspace',
-        default=os.getenv('SHADOWSCOPE_WORKSPACE') or None,
-        help='Switch the active SQLite DB (per-project cache + tags + history). '
-             'Falls back to $SHADOWSCOPE_WORKSPACE; unset = the default DB.',
     )
     parser_arg.add_argument(
         '--no-cache',
@@ -1881,6 +1854,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=_DEEP_HELP,
     )
     p_enrich.add_argument(
+        '--only',
+        default=None,
+        metavar='SOURCES',
+        help=(
+            'Ask only these sources (comma-separated, e.g. virustotal,otx). Every other source '
+            'contributes its last stored answer and is not contacted; local checks always run'
+        ),
+    )
+    p_enrich.add_argument(
         '--webhook',
         default=None,
         help=(
@@ -1902,16 +1884,6 @@ def build_parser() -> argparse.ArgumentParser:
             'true governor — concurrency only controls how fast tokens '
             'can be drained from the bucket.'
         ),
-    )
-
-    # analyze
-    p_analyze = subparsers.add_parser(
-        'analyze',
-        help='Submit a file or URL to sandbox providers (auto-detects)',
-    )
-    p_analyze.add_argument(
-        'target',
-        help='File path or URL to analyze',
     )
 
     # shodan
@@ -1938,34 +1910,6 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=argparse.SUPPRESS,
         help='Append an LLM-generated natural-language verdict (requires local Ollama)',
-    )
-
-    # tag — attach a tag and/or case to an IOC; with no flags, list tags
-    p_tag = subparsers.add_parser(
-        'tag',
-        help='Attach a tag / case / note to an IOC, or list existing tags',
-    )
-    p_tag.add_argument('ioc', nargs='?', default=None, help='IOC value to tag')
-    p_tag.add_argument('--tag', default=None, help='Free-form tag (e.g. phishing, lazarus)')
-    p_tag.add_argument('--case', default=None, help='Case / campaign name (e.g. campaign-x)')
-    p_tag.add_argument('--note', default=None, help='Free-form note to attach with the tag')
-    p_tag.add_argument(
-        '--remove',
-        action='store_true',
-        default=False,
-        help='Remove the matching tag row (use with --tag and/or --case)',
-    )
-    p_tag.add_argument(
-        '--list',
-        action='store_true',
-        default=False,
-        help='List tags attached to the given IOC',
-    )
-
-    # workspaces — list every per-project SQLite DB on disk
-    subparsers.add_parser(
-        'workspaces',
-        help='List every workspace DB on disk (file path, IOC count, size)',
     )
 
     # cache — inspect / prune / clear the enrichment cache for the active
@@ -2023,10 +1967,55 @@ def build_parser() -> argparse.ArgumentParser:
         help='Skip the confirmation prompt',
     )
 
+    p_cache_delete = cache_sub.add_parser(
+        'delete',
+        help='Remove one indicator and everything stored about it (answers, notes, history, verdict)',
+    )
+    p_cache_delete.add_argument('ioc', help='The indicator to remove (defanged input is fine)')
+    p_cache_delete.add_argument('--yes', action='store_true', default=False, help='Skip the confirmation prompt')
+
     cache_sub.add_parser(
         'reindex',
         help='Rebuild the enrichment_fields pivot index from the enrichments table',
     )
+
+    # triage — rank the indicators of a log or report from local data
+    p_triage = subparsers.add_parser(
+        'triage',
+        help='Rank the indicators in a file from local data only: block / watch / ignore / unknown',
+    )
+    p_triage.add_argument('file', help="Text file with indicators (a log, an alert, a report); '-' reads stdin")
+    p_triage.add_argument(
+        '--top', type=int, default=triage.TOP_DEFAULT,
+        help=f'How many to show (default {triage.TOP_DEFAULT}; 0 = all)',
+    )
+    p_triage.add_argument(
+        '--live', action='store_true', default=False,
+        help='Second step: look the shown indicators up at the providers (spends API quota), then rank again',
+    )
+    p_triage.add_argument('--json', action='store_true', default=False, help='Print JSON')
+    p_triage.add_argument('--defang', action='store_true', default=False, help='Defang indicators in the output')
+
+    # feeds — the local copies of the abuse.ch dumps
+    p_feeds = subparsers.add_parser(
+        'feeds',
+        help='Offline feeds: local copies of the URLhaus and ThreatFox dumps',
+    )
+    feeds_sub = p_feeds.add_subparsers(dest='feeds_action')
+    p_feeds_status = feeds_sub.add_parser('status', help='Show which feeds are on this machine and how old')
+    p_feeds_status.add_argument('--json', action='store_true', default=False, help='Print JSON')
+    p_feeds_update = feeds_sub.add_parser(
+        'update',
+        help='Download the feeds (needs ABUSECH_AUTH_KEY) and the small lists now; skips what is still fresh',
+    )
+    p_feeds_update.add_argument(
+        'feed', nargs='*', default=[],
+        help='Which feeds (default: all): ' + ', '.join(feeds.FEEDS),
+    )
+    p_feeds_update.add_argument(
+        '--force', action='store_true', default=False, help='Download even when the copy is still fresh',
+    )
+    p_feeds_update.add_argument('--json', action='store_true', default=False, help='Print JSON')
 
     # cases — list cases or list IOCs for a case
     p_cases = subparsers.add_parser(
@@ -2143,48 +2132,33 @@ def _read_text_lines(file_path: str) -> list[str]:
 
 
 def main() -> None:
-    # No args -> interactive mode (banner + menu).
-    if len(sys.argv) == 1:
-        if not banner.show():
-            pass
-        database.init_db()
-        check_config()
-        try:
-            interactive_mode()
-        except KeyboardInterrupt:
-            print("\n\n[!] ShadowScope connection terminated by user.")
-            sys.exit(0)
-        return
-
     parser_arg = build_parser()
     args = parser_arg.parse_args()
 
+    # No command (including no arguments at all): say what there is.
     if args.command is None:
         parser_arg.print_help()
         return
 
-    # Switch the active DB file BEFORE anything else (banner, init_db,
-    # check_config). All downstream code reads database.DB_PATH at use
-    # time, so this single mutation is enough to route every operation
-    # — cache, tags, watch, history — at the chosen workspace.
-    database.set_workspace(getattr(args, 'workspace', None))
+    # Named workspaces are gone. Someone who still sets the variable must
+    # not be switched to the default database without being told.
+    problem = database.removed_workspace_problem()
+    if problem:
+        err_console.print(f"[red]{problem}[/red]")
+        sys.exit(2)
 
     # When the user wants machine-readable output, stdout is reserved
-    # for the payload. Skip the banner entirely and send the missing-
-    # keys warning to stderr so JSON/CSV pipes stay parse-clean.
+    # for the payload: the missing-keys warning goes to stderr so
+    # JSON/CSV pipes stay parse-clean.
     machine_readable = bool(
         getattr(args, 'json', False) or getattr(args, 'csv', False)
     )
 
-    if not machine_readable and not banner.show():
-        pass
     database.init_db()
     check_config(quiet=machine_readable)
 
     if args.command == 'enrich':
         handle_enrich(args)
-    elif args.command == 'analyze':
-        handle_analyze(args)
     elif args.command == 'shodan':
         handle_shodan(args)
     elif args.command == 'show':
@@ -2197,8 +2171,6 @@ def main() -> None:
         sys.exit(supervisor.supervise(
             args.host, args.port, update_hours=args.update_hours, source=args.source, extras=args.extras,
         ))
-    elif args.command == 'tag':
-        handle_tag(args)
     elif args.command == 'cases':
         handle_cases(args)
     elif args.command == 'watch':
@@ -2207,10 +2179,12 @@ def main() -> None:
         handle_history(args)
     elif args.command == 'diff':
         handle_diff(args)
-    elif args.command == 'workspaces':
-        handle_workspaces(args)
     elif args.command == 'cache':
         handle_cache(args)
+    elif args.command == 'feeds':
+        handle_feeds(args)
+    elif args.command == 'triage':
+        handle_triage(args)
     else:
         parser_arg.print_help()
 
