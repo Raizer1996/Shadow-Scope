@@ -86,8 +86,9 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | Path | Purpose |
 |------|---------|
 | `ioc_tool/main.py` | Entry point: loads `.env` (location from `core/paths.py`), forces UTF-8 stdio on Windows, hands off to `ui.cli.main()` |
-| `ioc_tool/ui/cli.py` | Argparse subcommands (`enrich`, `show`, `shodan`, `cases`, `history`, `diff`, `watch`, `cache`, `feeds`, `serve`, `supervise`); no arguments prints the list |
+| `ioc_tool/ui/cli.py` | Argparse subcommands (`enrich`, `triage`, `show`, `shodan`, `cases`, `history`, `diff`, `watch`, `cache`, `feeds`, `serve`, `supervise`); no arguments prints the list |
 | `ioc_tool/core/parser.py` | Detect IOC type from string |
+| `ioc_tool/core/triage.py` | Triage: finds and counts the indicators of a text, checks each against local data only (own lists, Feodo / SSLBL / Tor / KEV, offline feeds, cache) and ranks them with `block` / `watch` / `ignore` / `unknown`. No request, no download, no database write |
 | `ioc_tool/core/feeds.py` | Offline feeds: downloads the URLhaus and ThreatFox dumps, keeps them in `data/feeds.db`, answers lookups from that copy. Never downloads on a lookup; never logs or stores the download address (it holds the Auth-Key) |
 | `ioc_tool/core/related.py` | Related indicators for one cached IOC (same case / family / network / domain, hosts named in its data, shared tags). Reads SQLite only |
 | `ioc_tool/core/search.py` | Search over the local cache (indicators, verdicts, notes, cases, tags, indexed fields, raw source text) with structured filters. Reads SQLite only |
@@ -130,7 +131,7 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/data/ioc.db` | SQLite cache (gitignored) |
 | `ioc_tool/data/tor_nodes.txt` | Tor exit-node IP list (gitignored cache) |
 | `ioc_tool/data/cisa_kev.json` | CISA KEV catalog snapshot (gitignored cache, refreshed daily) |
-| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list` |
+| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. `triage` ranks the indicators of a text from local data only (no provider calls). Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list` |
 | `ioc_tool/web/__init__.py` | REST API package marker |
 | `scripts/install-windows.ps1` | Per-user Windows installer (venv + launcher + user PATH + `.env`), `-DryRun` / `-Uninstall [-Purge]`; `install-windows.cmd` wraps it for cmd.exe / double-click |
 | `ioc_tool/web/api.py` | FastAPI app + routes — thin HTTP layer over `enrich_ioc_async` |
@@ -254,6 +255,19 @@ abuse.ch publishes the URLhaus and ThreatFox databases as files. A copy on this 
 - **The download address is a secret.** The files are served at `https://<host>/v2/files/exports/<Auth-Key>/<file>`. The address is built in `feeds._fetch` only, sent without following redirects, and never written to a log, an exception message, a result or the store; a filter drops urllib3 debug records that hold the key while the download runs. A failure is reported as a reason (`HTTP 403`, `timeout`, `request failed (<ExceptionType>)`). A key with characters that do not belong in an address is refused before any request.
 - **Use**: a lookup never downloads. `modules/urlhaus.py` and `modules/threatfox.py` ask their query API first; when it does not answer (no Auth-Key, rate limit, timeout, error status, body that is not JSON) they read the feed. An API that answered "no results" is believed: it knows more than the dump. `shadowscope feeds status`, `/api/ui/sources` (`feeds`) and the MCP `list_sources` tool (`_feeds`) show what is present and how old.
 - **Switch**: `SHADOWSCOPE_FEEDS=auto` (default) / `manual` (only the command updates) / `off` (no update, lookups ignore the copy).
+- **The small lists** (Feodo, SSLBL, Tor exits, CISA KEV) keep their own files and their own 24 h refresh on a live lookup. `feeds.update_lists()` refreshes the ones that are missing or old, so `shadowscope feeds update` (no feed named) prepares everything a local check reads; `feeds status` lists them. The background thread refreshes the two feeds only.
+
+### Triage (`core/triage.py`)
+
+`shadowscope triage <file|->` and the MCP tool `triage(text)` answer "which of these matter" for a log, an alert or a report, from local data only.
+
+1. **Find and count** (`find`): the extractor decides what an indicator is (defanged forms included); CVE ids are added; each is counted as often as it occurs. More than 5 000 distinct indicators: the rest is counted, not checked.
+2. **Skip internal** (`internal_reason`): private, loopback, link-local, carrier-NAT, multicast and reserved addresses; `localhost` and names under `.local`, `.lan`, `.internal`, `.intranet`, `.corp`, `.home`, `.localdomain`, `.home.arpa`; URLs on such hosts.
+3. **Check locally** (`check_local`), reading only: your allowlist (stops there: `ignore`), your blocklist (100), Feodo, SSLBL, Tor exits and CISA KEV as they are on disk (never refreshed here), the URLhaus and ThreatFox feeds, then the cache (last stored score, opinion count, your verdict). Local hits go through the same scorers and weights as a live lookup (`calculate_final_risk`); the result is the higher of that and the stored score. A URL is never better than its host.
+4. **Decide**: your verdict first (`malicious` → block, `benign` / `false_positive` → ignore, `suspicious` → at least watch); else score ≥ 60 `block`, ≥ 20 `watch`; below that `ignore` only when a source vouched for it (tier Safe), otherwise `unknown`. Unknown is not a clean bill: nothing local has seen it.
+5. **Rank** (`rank`): score, then how often it was seen; allowlisted last.
+
+The result names local data that was missing or old (`local_data.gaps`, and in the one-line `summary`), so an empty answer from a machine with no feeds is not read as "clean". `--live` (CLI only) is the second step: the shown, not-allowlisted indicators go through `enrich_many`, their entries are replaced by the live result (`apply_live`) and the list is ranked again. The MCP tool never looks anything up; a client passes what it wants judged to `enrich_many`.
 
 ## LLM verdict
 

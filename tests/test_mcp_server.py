@@ -236,3 +236,38 @@ def test_bootstrap_loads_env_from_shadowscope_home(monkeypatch, tmp_path, capsys
             os.environ.pop(key, None)
         mcp_server.envfile.load(str(tmp_path / "none.env"))  # reset recorded warnings
     assert "_env_warnings" not in mcp_server.list_sources()
+
+
+# ---------------------------------------------------------------------------
+# triage: local data only
+# ---------------------------------------------------------------------------
+
+
+def test_triage_tool_is_local_and_compact(_isolated_db, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("triage must not enrich")
+
+    for name in ("enrich_ioc", "enrich_ioc_async", "enrich_many", "_run_source"):
+        monkeypatch.setattr(mcp_server.enrich, name, boom)
+    known = _db.add_or_update_ioc("203.0.113.10", "ip")
+    _db.update_last_score(known, 90, 2)
+    _db.set_last_opinions(known, 2)
+    text = "drop 203.0.113.10\ndrop 203.0.113.10\ndrop 192.0.2.44 from 192.168.1.5\nsee hxxp://new[.]example/x\n"
+
+    out = mcp_server.triage(text)
+    assert out["total"] == 4 and out["skipped"]["internal"] == 1 and out["more"] == 0
+    assert out["counts"] == {"block": 1, "watch": 0, "ignore": 0, "unknown": 2}
+    first = out["results"][0]
+    assert set(first) == {"ioc", "type", "seen", "score", "tier", "action", "why"}
+    assert (first["ioc"], first["seen"], first["action"], first["tier"]) == ("203.0.113.10", 2, "block", "Critical")
+    assert out["summary"].startswith("3 checked locally: 1 block, 0 watch, 0 ignore, 2 unknown.")
+    assert "URLhaus feed missing" in out["gaps"]                         # named, not counted as "no hit"
+
+    short = mcp_server.triage(text, top=1, defang_output=True)
+    assert len(short["results"]) == 1 and short["more"] == 2
+    assert short["results"][0]["ioc"] == "203[.]0[.]113[.]10"
+
+
+def test_triage_tool_refuses_oversized_text():
+    out = mcp_server.triage("x" * (mcp_server._MAX_TEXT + 1))
+    assert "too long" in out["error"]

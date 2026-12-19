@@ -7,6 +7,24 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`shadowscope triage <file|->`: rank a pile of indicators from local
+  data only.** Paste a log, an alert or a report: every indicator is
+  counted, internal addresses and names are skipped, and the rest is
+  checked against your block/allow lists, the downloaded lists (Feodo,
+  SSLBL, Tor exits, CISA KEV), the offline URLhaus and ThreatFox feeds
+  and the cache. The top ten (`--top N`, `0` = all) come back ranked by
+  score and by how often they occur, each with one word: `block`
+  (score 60+), `watch` (20-59), `ignore` (allowlisted, or looked up
+  before and Safe) or `unknown` (no local data: not a clean bill), and
+  the evidence behind it. Nothing is sent, downloaded or written. Local
+  data that is missing or old is named in the summary instead of being
+  counted as "no hit". `--live` is the explicit second step: it looks
+  the shown indicators up at the providers and ranks again. Also
+  `--json`, `--defang`, and an MCP tool `triage(text)` (local only).
+- **`shadowscope feeds update` prepares all local data.** With no feed
+  named it now also refreshes the four small keyless lists (Feodo,
+  SSLBL, Tor exits, CISA KEV), which until now were only downloaded by
+  a live lookup; `feeds status` lists them too.
 - **Offline feeds.** The URLhaus and ThreatFox database dumps can be kept
   on this machine (`core/feeds.py`, stored in `data/feeds.db`): URLhaus
   `recent.csv` (URLs added in the past 30 days) and ThreatFox

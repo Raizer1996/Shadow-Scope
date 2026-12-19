@@ -42,6 +42,7 @@ from ioc_tool.core import (
     userlists,
 )
 from ioc_tool.core import report as report_mod
+from ioc_tool.core import triage as triage_mod
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -62,7 +63,9 @@ server = MCPServer(
         "Critical) from VirusTotal, AbuseIPDB, OTX, GreyNoise, abuse.ch feeds, "
         "NVD/EPSS/KEV and more. Pass IPs, domains, URLs, hashes, CVE IDs or ASNs; "
         "defanged forms (1[.]2[.]3[.]4, hxxp://) are accepted. Results are cached "
-        "for 24h; set no_cache=true to force a refetch. The analyst tools "
+        "for 24h; set no_cache=true to force a refetch. For a pile of indicators "
+        "(a log, an alert, a report) call triage(text) first: it ranks them from "
+        "local data only and sends nothing. The analyst tools "
         "(search_cache, related_indicators, ioc_timeline, report, set_verdict, "
         "add_note, list_cases, assign_case, watchlist, user_list) read and write "
         "only the local database and never call a provider; most need the IOC to "
@@ -229,6 +232,44 @@ async def extract_and_enrich(
     if len(flat) > _MAX_BULK:
         out["truncated"] = len(flat) - _MAX_BULK
     return out
+
+
+@server.tool()
+def triage(text: str, top: int = 10, defang_output: bool = False) -> dict[str, Any]:
+    """Rank the indicators in free text (a log, an alert, a report) from local data only.
+
+    No network, no API spend, nothing written: each indicator is checked
+    against your block/allow lists, the downloaded lists (Feodo, SSLBL, Tor,
+    KEV), the offline URLhaus and ThreatFox feeds and the local cache, then
+    ranked by score and by how often it occurs.
+
+    Returns ``{summary, total, counts, results: [{ioc, type, seen, score,
+    tier, action, why}], more, gaps}``. ``action`` is ``block`` (score 60+),
+    ``watch`` (20-59), ``ignore`` (allowlisted, or looked up before and
+    Safe) or ``unknown`` (no local data: not a clean bill). ``gaps`` names
+    local data that was missing or old. To judge the unknown ones, pass
+    them to ``enrich_many`` as a second step (that does call providers).
+    """
+    if len(text) > _MAX_TEXT:
+        return {"error": f"text too long ({len(text)} chars); max {_MAX_TEXT}"}
+    result = triage_mod.triage(text)
+    limit = max(1, min(int(top or triage_mod.TOP_DEFAULT), 50))
+    shown = []
+    for entry in result["results"][:limit]:
+        row = {k: entry[k] for k in ("ioc", "type", "seen", "score", "tier", "action", "why")}
+        if defang_output:
+            row["ioc"] = defang.defang(row["ioc"])
+            row["why"] = defang.defang(row["why"])
+        shown.append(row)
+    return {
+        "summary": result["summary"],
+        "total": result["total"],
+        "counts": result["counts"],
+        "results": shown,
+        "more": max(0, len(result["results"]) - len(shown)),
+        "skipped": result["skipped"],
+        "gaps": result["local_data"]["gaps"],
+    }
 
 
 @server.tool()
