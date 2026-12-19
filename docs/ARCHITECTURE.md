@@ -115,7 +115,8 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/modules/ip_quality_score.py` | IPQS fraud score |
 | `ioc_tool/modules/ipinfo_mod.py` | IPinfo ASN/org/geo |
 | `ioc_tool/modules/tor.py` | Match against Tor exit-node list |
-| `ioc_tool/modules/whois_mod.py` | Domain WHOIS lookup |
+| `ioc_tool/modules/whois_mod.py` | Domain registration data: RDAP first (`rdap.py`), WHOIS on port 43 as the fallback |
+| `ioc_tool/modules/rdap.py` | RDAP domain lookup at the registry named by the IANA bootstrap file; maps the answer onto the WHOIS record's keys |
 | `ioc_tool/modules/urlhaus.py` | abuse.ch URLhaus malicious URL / host lookup (no API key) |
 | `ioc_tool/modules/threatfox.py` | abuse.ch ThreatFox IOC lookup (ip/domain/url/hash, no API key) |
 | `ioc_tool/modules/malwarebazaar.py` | abuse.ch MalwareBazaar hash lookup (sample + family, no API key) |
@@ -131,7 +132,7 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/data/ioc.db` | SQLite cache (gitignored) |
 | `ioc_tool/data/tor_nodes.txt` | Tor exit-node IP list (gitignored cache) |
 | `ioc_tool/data/cisa_kev.json` | CISA KEV catalog snapshot (gitignored cache, refreshed daily) |
-| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. `triage` ranks the indicators of a text from local data only (no provider calls). Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list`, `delete_ioc` |
+| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. `triage` ranks the indicators of a text from local data only (no provider calls). Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `record` (verdict, note and case in one call), `list_cases`, `watchlist`, `user_list`, `delete_ioc` |
 | `ioc_tool/web/__init__.py` | REST API package marker |
 | `scripts/install-windows.ps1` | Per-user Windows installer (venv + launcher + user PATH + `.env`), `-DryRun` / `-Uninstall [-Purge]`; `install-windows.cmd` wraps it for cmd.exe / double-click |
 | `ioc_tool/web/api.py` | FastAPI app + routes — thin HTTP layer over `enrich_ioc_async` |
@@ -241,6 +242,18 @@ Shown as chips in the dashboard, a `Class:` line in the CLI detail view and Mark
 - **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use); `delete <ioc>` removes one indicator with everything stored about it (source answers, index rows, notes, tags and case membership, score history, watch entry, verdict; `database.delete_ioc`, one transaction, block/allow entries kept). The same delete is `DELETE /api/ui/ioc?ioc=` (dashboard: Analyst section, asks twice) and the MCP tool `delete_ioc`, which only reports until `confirm=true`.
 - **Effect**: repeat queries within freshness TTL hit cache → no API spend; long-term disk growth is bounded by retention.
 
+### Registration data: RDAP, then WHOIS
+
+The `WHOIS` source reads a domain's registration over RDAP (`modules/rdap.py`). The registry to ask comes from the IANA bootstrap file (`https://data.iana.org/rdap/dns.json`), kept as `data/rdap_dns.json` for a week (a stale copy is used when IANA does not answer), so a domain is sent to its own registry only. The registrable name is asked (`a.b.shop.example` -> `shop.example`). `to_record()` maps the answer onto the keys the WHOIS record always had (`creation_date`, `expiration_date`, `updated_date` as naive-UTC ISO text, `registrar`, `name_servers`, `status`, `dnssec`, and `org` / `country` when not redacted) plus `source: "rdap"` and `rdap_server`, so scoring, the new-domain heuristic, the timeline and the dashboard are unchanged. A 404 from the registry means the name does not exist (no hit). When the TLD has no RDAP service, or the service fails, `whois_mod` falls back to python-whois on port 43. `SHADOWSCOPE_RDAP=off` skips RDAP. Requests are counted under the `rdap` source key; the stored source key stays `whois`.
+
+### Context line
+
+`web/_synthesis.py` `context_bits(ioc_type, value, modules, geo)` returns the short facts that say what an indicator is (hosting and network for an IP, registrar and age for a domain, file name / type / size for a hash, CVSS / EPSS / KEV for a CVE, host of a URL, linked malware families from `families()`). The MCP server joins them into the `context` field of its compact results. The dashboard builds the same line in `enrichContextBits` (`brutal/enrich-view.jsx`); the two are kept alike by hand.
+
+### Asking only some sources (`only`)
+
+`enrich_ioc(..., only=[...])` (CLI `--only`, MCP `enrich_ioc(only=)`) sets `only_ctx` for the run. `_run_source` then answers for a source that was not named with its last stored row, whatever its age, and never calls its fetcher; a source with no stored row is simply absent. Sources in `LOCAL_SOURCES` (Tor, Feodo, SSLBL, KEV, URL, Email) are never switched off: the indicator is not sent anywhere (at most a public list is downloaded again). Source staging is off for such a run, so a named scarce source is asked. The composite and the stored score are computed over fresh and stored answers together, and the result carries `only`. `SOURCE_NAMES` lists every name; unknown names raise `ValueError` before any lookup.
+
 ### Offline feeds (`core/feeds.py`)
 
 abuse.ch publishes the URLhaus and ThreatFox databases as files. A copy on this machine answers a lookup without sending the indicator anywhere and without a query.
@@ -278,6 +291,7 @@ Optional natural-language layer on top of the structured enrichment. After `core
 * **Timeout**  — 30 s by default; tweakable via the `timeout` argument
 * **Prompt**   — built by `_build_prompt(result)` from the enrichment dict: IOC value, type, composite score + tier, then one line per source with score and 1–3 key facts (VirusTotal `5/93 malicious`, AbuseIPDB `confidence 95`, URLhaus `threat=malware_download`, etc.). Total stays under ~600 chars so small local models handle it without truncation.
 * **Fallback** — connection error, timeout, non-200, malformed JSON, or missing `response` field all return `None`. The CLI surfaces a dim "LLM summary unavailable" note; the REST API simply omits the `llm_summary` key. **ShadowScope never crashes because Ollama is offline.**
+* **Available?** — `llm.state()` asks the server for its model list (`GET {OLLAMA_BASE_URL}/api/tags`, 1 s timeout, answer kept for a minute) and returns `{available, server, model}`: `server` when one answers, `available` only when the configured model is installed on it. No indicator and no prompt is sent. `/api/ui/sources` carries it as `llm`, and the dashboard shows its **LLM verdict** checkbox only when `available` is true.
 * **Bulk**     — `/enrich/bulk` and `/extract` parallelise summarisation across results via `asyncio.gather(asyncio.to_thread(llm.summarize, r), ...)` since each call is independent network I/O.
 
 The feature is purely additive — disable it by omitting the flag/query param, and ShadowScope behaves exactly as before.
