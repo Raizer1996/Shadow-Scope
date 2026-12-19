@@ -160,6 +160,15 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The dashboard's "LLM verdict" checkbox is shown only when it can
+  work.** Ticked without a model behind it, it switched the lookup to
+  the slower non-streaming path and added nothing. The server now asks
+  the configured Ollama server for its model list (`llm.state()`: one
+  short request, answer kept for a minute, no indicator or prompt sent)
+  and reports `{available, server, model}` in `/api/ui/sources`.
+  `available` needs both a server that answers and the configured
+  model (`OLLAMA_MODEL`) installed on it. The CLI's `--summary` and the
+  API's `summary=true` behave as before.
 - **MCP: one `record` tool in place of `set_verdict`, `add_note` and
   `assign_case`.** `record(ioc, verdict, note, case)` writes down what
   was concluded in one call: a verdict (or `clear`), a note, a case (or

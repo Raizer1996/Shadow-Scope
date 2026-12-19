@@ -278,6 +278,7 @@ Optional natural-language layer on top of the structured enrichment. After `core
 * **Timeout**  — 30 s by default; tweakable via the `timeout` argument
 * **Prompt**   — built by `_build_prompt(result)` from the enrichment dict: IOC value, type, composite score + tier, then one line per source with score and 1–3 key facts (VirusTotal `5/93 malicious`, AbuseIPDB `confidence 95`, URLhaus `threat=malware_download`, etc.). Total stays under ~600 chars so small local models handle it without truncation.
 * **Fallback** — connection error, timeout, non-200, malformed JSON, or missing `response` field all return `None`. The CLI surfaces a dim "LLM summary unavailable" note; the REST API simply omits the `llm_summary` key. **ShadowScope never crashes because Ollama is offline.**
+* **Available?** — `llm.state()` asks the server for its model list (`GET {OLLAMA_BASE_URL}/api/tags`, 1 s timeout, answer kept for a minute) and returns `{available, server, model}`: `server` when one answers, `available` only when the configured model is installed on it. No indicator and no prompt is sent. `/api/ui/sources` carries it as `llm`, and the dashboard shows its **LLM verdict** checkbox only when `available` is true.
 * **Bulk**     — `/enrich/bulk` and `/extract` parallelise summarisation across results via `asyncio.gather(asyncio.to_thread(llm.summarize, r), ...)` since each call is independent network I/O.
 
 The feature is purely additive — disable it by omitting the flag/query param, and ShadowScope behaves exactly as before.

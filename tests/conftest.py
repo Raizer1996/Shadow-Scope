@@ -75,3 +75,18 @@ def _isolated_feeds(monkeypatch, tmp_path_factory):
 
     monkeypatch.setattr(feeds, "DB_FILE", str(tmp_path_factory.mktemp("feeds") / "feeds.db"))
     monkeypatch.setenv("SHADOWSCOPE_FEEDS", "manual")
+
+
+@pytest.fixture(autouse=True)
+def _no_llm_probe(monkeypatch):
+    """No test looks for a model server on this machine.
+
+    Returns the real probe function for the tests that exercise it (with
+    ``requests.get`` replaced).
+    """
+    from ioc_tool.core import llm
+
+    real = llm._probe
+    monkeypatch.setattr(llm, "_probe", lambda base: None)
+    monkeypatch.setattr(llm, "_probe_state", {})
+    return real
