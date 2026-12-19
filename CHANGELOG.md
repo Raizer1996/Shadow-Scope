@@ -113,6 +113,11 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Watch, Cases and Lists tabs hide while empty.** They sit under
+  "+ MORE" until something is in them, and appear in the strip as soon
+  as you watch an indicator, create a case or add a list entry. The
+  shortcuts `g w`, `g c`, `g l` always open them. New endpoint
+  `/api/ui/tabs` returns the three counts.
 - **Indicator page: the answer is on the first screen.** One IP used to
   be about four screens tall with the evidence table on the last one.
   The page now opens with a verdict line (score, tier, how many sources

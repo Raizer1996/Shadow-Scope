@@ -1649,6 +1649,21 @@ class ListEntryRequest(BaseModel):
     note: str | None = Field(None, max_length=300)
 
 
+@app.get("/api/ui/tabs", dependencies=[Depends(require_token)])
+def ui_tabs() -> dict[str, int]:
+    """How many entries the optional tabs hold: watchlist, cases, block/allow lists.
+
+    The dashboard keeps a tab out of the strip while its count is 0 (it stays
+    reachable from "+ MORE" and by its shortcut). Local reads only.
+    """
+    database.init_db()
+    return {
+        "watch": len(database.watch_list()),
+        "cases": len(ui_cases()),
+        "lists": len(userlists.entries()),
+    }
+
+
 @app.get("/api/ui/lists", dependencies=[Depends(require_token)])
 def ui_lists() -> list[dict[str, Any]]:
     """Every entry on the user's block and allow lists, newest first."""

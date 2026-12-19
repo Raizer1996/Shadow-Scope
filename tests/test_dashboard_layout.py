@@ -85,13 +85,54 @@ def test_one_asset_version_across_the_page():
 
 
 # ---------------------------------------------------------------------------
-# Batch 6: the LIVE ticker is gone
+# Batch 6: the LIVE ticker is gone; Watch / Cases / Lists hide while empty
 # ---------------------------------------------------------------------------
 
 
 def test_live_ticker_is_gone():
     for name in ("app.jsx", "features.jsx", "screens.jsx", "enrich-view.jsx", "styles.css", "v2-overrides.css"):
         assert "ticker" not in _read(name).lower(), name
+
+
+def test_optional_tabs_hide_only_when_known_empty_and_not_open():
+    app = _read("app.jsx")
+    assert 'const OPTIONAL_TABS = ["watch", "cases", "lists"];' in app
+    # Hidden needs all three: optional, not the open tab, a known count of 0.
+    assert "OPTIONAL_TABS.includes(t.id) && t.id !== tab && !!tabCounts && tabCounts[t.id] === 0" in app
+    # A failed read makes the counts unknown, which shows every tab.
+    assert ".catch(() => { if (alive) setTabCounts(null); })" in app
+    # Hidden tabs stay reachable: the MORE menu and the shortcuts.
+    topbar = _function(app, "TopBar")
+    assert "tab-more-menu" in topbar and "hidden.map" in topbar
+    for key, tab in (("w", "watch"), ("c", "cases"), ("l", "lists")):
+        assert f'if (e2.key === "{key}") setTab("{tab}");' in app
+
+
+def test_a_write_from_the_page_refreshes_the_tab_counts():
+    data_js = (STATIC / "shared" / "data.js").read_text(encoding="utf-8")
+    helper = data_js[data_js.index("window.ssApi = async function"):data_js.index("window.ssDownload")]
+    assert 'if (method !== "GET")' in helper and 'new Event("ss-tabs-changed")' in helper
+    assert 'window.addEventListener("ss-tabs-changed", load)' in _read("app.jsx")
+
+
+def test_tab_counts_endpoint_counts_watch_cases_and_lists(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from ioc_tool.core import database
+
+    monkeypatch.delenv("SHADOWSCOPE_API_TOKEN", raising=False)
+    monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "ioc.db"))
+    database.init_db()
+    client = TestClient(api.app)
+    assert client.get("/api/ui/tabs").json() == {"watch": 0, "cases": 0, "lists": 0}
+
+    ioc_id = database.add_or_update_ioc("evil.example", "domain")
+    database.update_last_score(ioc_id, 30, 2)
+    assert client.post("/api/ui/watchlist", json={"ioc": "evil.example", "threshold": 20}).status_code == 200
+    assert client.post("/api/ui/cases", json={"name": "phish-dec"}).status_code == 200     # an empty case counts
+    assert client.post("/api/ui/lists", json={"list": "block", "pattern": "bad.example"}).status_code == 200
+    assert client.post("/api/ui/lists", json={"list": "allow", "pattern": "ours.example"}).status_code == 200
+    assert client.get("/api/ui/tabs").json() == {"watch": 1, "cases": 1, "lists": 2}
 
 
 def test_stylesheets_carry_no_rule_for_a_removed_layout():

@@ -6,6 +6,7 @@
 //   /api/ui/pivot   — PivotPanel related-IOC lookup
 //   /api/ui/cases   — Cases tab
 //   /api/ui/sources — Sources drawer + badge
+//   /api/ui/tabs    — which optional tabs have anything in them
 //
 // What remains here is pure rendering helpers that operate on
 // whatever record they get: IOC_FLAGS, HEUR_EXPLAIN, MITRE_MAP,
@@ -316,7 +317,13 @@ window.ssApi = async function (method, path, body) {
     try { const j = await r.json(); if (j && j.detail) detail = typeof j.detail === "string" ? j.detail : detail; } catch (e) {}
     throw new Error(detail);
   }
-  return await r.json();
+  const answer = await r.json();
+  // A write may have filled or emptied the watchlist, a case or a list:
+  // the tab strip re-reads its counts (/api/ui/tabs, a local read).
+  if (method !== "GET") {
+    try { window.dispatchEvent(new Event("ss-tabs-changed")); } catch (e) {}
+  }
+  return answer;
 };
 
 window.ssDownload = function (filename, text, mime) {

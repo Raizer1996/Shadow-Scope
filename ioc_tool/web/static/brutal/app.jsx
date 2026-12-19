@@ -43,6 +43,11 @@ function App() {
   const [accent, setAccent] = useState("ember");
   const [patterns, setPatterns] = useState(false);
   const [disabledSources, setDisabledSources] = useState(new Set());
+  // How many entries the optional tabs (Watch, Cases, Lists) hold; null until
+  // known. Starts from the last answer so the strip does not jump on load.
+  const [tabCounts, setTabCounts] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("ss_tab_counts") || "null"); } catch (e) { return null; }
+  });
   // Boot screen — show once per session.
   const [booted, setBooted] = useState(() => {
     try { return sessionStorage.getItem("ss_booted") === "1"; } catch (e) { return false; }
@@ -107,6 +112,23 @@ function App() {
     window.parent.postMessage({ type: "__edit_mode_available" }, "*");
     return () => window.removeEventListener("message", handler);
   }, []);
+
+  // Re-read the counts on load, on every tab switch and after any write the
+  // page makes. If the read fails the counts become unknown and every tab
+  // shows: better a tab too many than one that cannot be reached.
+  useEffect(() => {
+    let alive = true;
+    const load = () => window.ssApi("GET", "/api/ui/tabs")
+      .then(counts => {
+        if (!alive) return;
+        setTabCounts(counts);
+        try { localStorage.setItem("ss_tab_counts", JSON.stringify(counts)); } catch (e) {}
+      })
+      .catch(() => { if (alive) setTabCounts(null); });
+    load();
+    window.addEventListener("ss-tabs-changed", load);
+    return () => { alive = false; window.removeEventListener("ss-tabs-changed", load); };
+  }, [tab]);
 
   // Pivot — drilling a chip (tag / malware family / registrar). First try
   // to jump to a record already on the strip; otherwise treat the value
@@ -323,7 +345,7 @@ function App() {
     <div className={`app ${density === "dense" ? "dense" : ""}`}>
       {!booted && <BootScreen onDone={() => { try { sessionStorage.setItem("ss_booted", "1"); } catch (e) {} setBooted(true); }} />}
       <PatternDefs />
-      <TopBar tab={tab} setTab={setTab} setSourcesOpen={setSourcesOpen} setHelpOpen={setHelpOpen} />
+      <TopBar tab={tab} setTab={setTab} tabCounts={tabCounts} setSourcesOpen={setSourcesOpen} setHelpOpen={setHelpOpen} />
       <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} enriching={enriching} />
 
       <main className="main">
@@ -450,7 +472,14 @@ function HelpOverlay({ onClose }) {
   );
 }
 
-function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
+// Tabs that only matter once something is in them. While one is empty it is
+// left out of the strip and listed under "+ MORE" instead; the open tab is
+// always shown, and the shortcuts (g w / g c / g l) keep working.
+const OPTIONAL_TABS = ["watch", "cases", "lists"];
+
+function TopBar({ tab, setTab, tabCounts, setSourcesOpen, setHelpOpen }) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => { setMoreOpen(false); }, [tab]);
   const tabs = [
     { id: "enrich", label: "ENRICH", kbd: "g e",
       help: "Single-IOC enrichment. Paste an IP / domain / URL / hash / CVE / ASN — every source queries in parallel and aggregates into the composite score." },
@@ -467,6 +496,9 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
     { id: "cache",  label: "CACHE",  kbd: "g k",
       help: "Inspect, prune, or wipe the SQLite enrichment cache. Mirrors `shadowscope cache stats|prune|clear`." },
   ];
+  const isHidden = (t) => OPTIONAL_TABS.includes(t.id) && t.id !== tab && !!tabCounts && tabCounts[t.id] === 0;
+  const hidden = tabs.filter(isHidden);
+  const shown = tabs.filter(t => !isHidden(t));
   return (
     <header className="topbar">
       <div className="brand">
@@ -480,7 +512,7 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
         </div>
       </div>
       <nav className="tabs">
-        {tabs.map(t => (
+        {shown.map(t => (
           <button
             key={t.id}
             className={`tab ${tab === t.id ? "on" : ""}`}
@@ -491,6 +523,24 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
             <span className="tab-kbd">{t.kbd}</span>
           </button>
         ))}
+        {hidden.length > 0 && (
+          <div className="tab-more">
+            <button type="button" className="tab" aria-expanded={moreOpen} onClick={() => setMoreOpen(v => !v)}
+                    title={"Empty for now: " + hidden.map(t => t.label).join(", ") + ". Each shows up here once something is in it."}>
+              <span className="tab-label">+ MORE</span>
+            </button>
+            {moreOpen && (
+              <div className="tab-more-menu">
+                {hidden.map(t => (
+                  <button type="button" key={t.id} className="tab-more-item" title={t.help} onClick={() => setTab(t.id)}>
+                    <span className="tab-label">{t.label}</span>
+                    <span className="dim">empty · {t.kbd}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </nav>
       <div className="topbar-right">
         <ClockLive />
