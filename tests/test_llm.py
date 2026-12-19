@@ -240,3 +240,117 @@ def test_summarize_non_dict_input_returns_none() -> None:
     """A non-dict ``result`` argument returns ``None`` without raising."""
     assert llm.summarize(None) is None  # type: ignore[arg-type]
     assert llm.summarize("not-a-dict") is None  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# state() / available(): can a summary be written right now?
+# ---------------------------------------------------------------------------
+
+
+def test_available_needs_the_server_and_the_model(monkeypatch):
+    from ioc_tool.core import llm
+
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    for names, expected in (
+        (None, {"available": False, "server": False, "model": "llama3.2"}),      # nothing answers
+        ([], {"available": False, "server": True, "model": "llama3.2"}),         # a server with no models
+        (["qwen2.5:3b"], {"available": False, "server": True, "model": "llama3.2"}),
+        (["llama3.2:latest"], {"available": True, "server": True, "model": "llama3.2"}),
+        (["llama3.2"], {"available": True, "server": True, "model": "llama3.2"}),
+    ):
+        monkeypatch.setattr(llm, "_probe", lambda base, names=names: names)
+        assert llm.state(refresh=True) == expected
+        assert llm.available() is expected["available"]
+
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b")
+    monkeypatch.setattr(llm, "_probe", lambda base: ["qwen2.5:3b", "llama3.2:latest"])
+    assert llm.state()["available"] is True
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:7b")                              # another tag is another model
+    assert llm.state()["available"] is False
+
+
+def test_the_answer_is_kept_for_a_minute_per_server(monkeypatch):
+    from ioc_tool.core import llm
+
+    asked: list[str] = []
+    answers: dict[str, list[str] | None] = {"http://localhost:11434": ["llama3.2:latest"], "http://box.example:11434": None}
+
+    def probe(base):
+        asked.append(base)
+        return answers[base]
+
+    monkeypatch.setattr(llm, "_probe", probe)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    assert llm.available() is True and llm.available() is True
+    assert asked == ["http://localhost:11434"]                    # the second answer came from memory
+
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://box.example:11434/")
+    assert llm.available() is False
+    answers["http://box.example:11434"] = ["llama3.2:latest"]
+    assert llm.available() is False                                # still remembered
+    assert llm.available(refresh=True) is True
+    assert asked == ["http://localhost:11434", "http://box.example:11434", "http://box.example:11434"]
+
+    monkeypatch.setattr(llm.time, "monotonic", lambda: 10 ** 9)   # a long time later
+    assert llm.available() is True and len(asked) == 4
+
+
+def test_probe_reads_the_model_list_and_never_raises(monkeypatch, _no_llm_probe):
+    import requests
+
+    probe = _no_llm_probe                                           # the real function, not the suite's stub
+    seen: list[tuple[str, float]] = []
+
+    class _Resp:
+        def __init__(self, code, payload):
+            self.status_code = code
+            self._payload = payload
+
+        def json(self):
+            if isinstance(self._payload, Exception):
+                raise self._payload
+            return self._payload
+
+    pages = {
+        "http://good.example:11434/api/tags": _Resp(200, {"models": [{"name": "llama3.2:latest"}, {"model": "qwen2.5:3b"}]}),
+        "http://empty.example:11434/api/tags": _Resp(200, {"models": []}),
+        "http://other.example:11434/api/tags": _Resp(404, {}),
+        "http://web.example:11434/api/tags": _Resp(200, ValueError("not json")),      # some other program on the port
+        "http://odd.example:11434/api/tags": _Resp(200, {"hello": "world"}),
+    }
+
+    def fake_get(url, timeout):
+        seen.append((url, timeout))
+        return pages[url]
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    assert probe("http://good.example:11434") == ["llama3.2:latest", "qwen2.5:3b"]
+    assert probe("http://empty.example:11434") == []
+    assert probe("http://other.example:11434") is None
+    assert probe("http://web.example:11434") is None
+    assert probe("http://odd.example:11434") is None
+    assert seen[0][1] == 1.0
+
+    def boom(url, timeout):
+        raise requests.exceptions.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "get", boom)
+    assert probe("http://good.example:11434") is None
+
+
+def test_sources_endpoint_says_whether_a_summary_can_be_written(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from ioc_tool.core import llm
+    from ioc_tool.web import api
+
+    monkeypatch.delenv("SHADOWSCOPE_API_TOKEN", raising=False)
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b")
+    client = TestClient(api.app)
+    assert client.get("/api/ui/sources").json()["llm"] == {"available": False, "server": False, "model": "qwen2.5:3b"}
+
+    monkeypatch.setattr(llm, "_probe", lambda base: ["qwen2.5:3b"])
+    monkeypatch.setattr(llm, "_probe_state", {})
+    assert client.get("/api/ui/sources").json()["llm"] == {"available": True, "server": True, "model": "qwen2.5:3b"}

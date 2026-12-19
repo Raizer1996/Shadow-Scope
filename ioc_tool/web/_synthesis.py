@@ -801,3 +801,148 @@ def synth_core_cve(modules_raw: dict[str, Any]) -> dict[str, Any] | None:
     if not description_en and not cvss and not kev_block and not epss_block:
         return None
     return core
+
+
+# ---------------------------------------------------------------------------
+# Context line: what an indicator is, in a handful of short facts
+# ---------------------------------------------------------------------------
+
+
+def _day(value: Any) -> str:
+    """``2026-01-31`` from an ISO string or an epoch number; ``""`` when neither."""
+    if isinstance(value, bool) or value in (None, ""):
+        return ""
+    if isinstance(value, (int, float)):
+        from datetime import datetime, timezone
+
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            return ""
+    return str(value)[:10]
+
+
+def _label(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("target") or value.get("display_name") or ""
+    return str(value or "").strip()
+
+
+def families(modules_raw: dict[str, Any], limit: int = 2) -> list[str]:
+    """Adversaries and malware families the sources name, first spelling of each kept.
+
+    ``Emotet`` and ``win.emotet`` are one family.
+    """
+    named: list[str] = []
+    pulses = (_data(modules_raw, "OTX").get("pulse_info") or {}).get("pulses") or []
+    for pulse in pulses[:25]:
+        if not isinstance(pulse, dict):
+            continue
+        named.append(_label(pulse.get("adversary")))
+        named.extend(_label(family) for family in pulse.get("malware_families") or [])
+    classification = _data(modules_raw, "VirusTotal").get("popular_threat_classification") or {}
+    if isinstance(classification, dict):
+        named.append(_label(classification.get("suggested_threat_label")))
+    named.append(_label(_data(modules_raw, "ThreatFox").get("malware")))
+    named.append(_label(_data(modules_raw, "MalwareBazaar").get("signature")))
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in named:
+        key = re.sub(r"^[a-z]{2,6}\.", "", name.lower())
+        if name and key not in seen:
+            seen.add(key)
+            out.append(name)
+    return out[:limit]
+
+
+def context_bits(
+    ioc_type: str, value: str, modules_raw: dict[str, Any], geo: dict[str, Any] | None = None,
+) -> list[str]:
+    """The dashboard's CONTEXT line as a list of short facts.
+
+    Where it is hosted, who registered it, how old it is, what it is linked
+    to: the things a reader wants beside the score. Mirrors
+    ``enrichContextBits`` in ``brutal/enrich-view.jsx``. Never raises on odd
+    provider data; a fact it cannot read is left out.
+    """
+    bits: list[str] = []
+    try:
+        if ioc_type == "ip":
+            g = geo or {}
+            where = ", ".join(str(x) for x in (g.get("city"), g.get("country_name") or g.get("country")) if x)
+            if where:
+                bits.append(where)
+            net = " ".join(str(x) for x in (g.get("asn"), g.get("org")) if x)
+            if net:
+                bits.append(net)
+            host = next((h for h in g.get("hostnames") or [] if h), None)
+            if host:
+                bits.append(f"rDNS {host}")
+            ports = len(g.get("ports") or [])
+            if ports:
+                bits.append(f"{ports} open port{'' if ports == 1 else 's'}")
+        elif ioc_type == "domain":
+            core = synth_core_domain(modules_raw) or {}
+            age = (_data(modules_raw, "Heuristics").get("nrd") or {}).get("age_days")
+            registration = core.get("registration") or {}
+            if registration.get("registrar"):
+                bits.append(f"registrar {registration['registrar']}")
+            created = _day(registration.get("creation_date"))
+            if created:
+                bits.append(f"registered {created}" + (f" ({age} d ago)" if age is not None else ""))
+            elif age is not None:
+                bits.append(f"{age} d old")
+            records = len(core.get("dns_records") or [])
+            if records:
+                bits.append(f"{records} DNS record{'' if records == 1 else 's'}")
+            issuer = (core.get("tls") or {}).get("issuer_cn")
+            if issuer:
+                bits.append(f"TLS by {issuer}")
+        elif ioc_type == "hash":
+            meta = (synth_core_hash(modules_raw) or {}).get("file_meta") or {}
+            name = meta.get("meaningful_name") or next(iter(meta.get("names") or []), "")
+            if name:
+                bits.append(str(name))
+            kind = meta.get("file_type") or meta.get("magika")
+            if kind:
+                bits.append(str(kind))
+            size = meta.get("file_size")
+            if isinstance(size, (int, float)) and not isinstance(size, bool):
+                bits.append(f"{size / 1024:.1f} KB" if size < 1048576 else f"{size / 1048576:.2f} MB")
+            first = _day(meta.get("first_submission"))
+            if first:
+                bits.append(f"first seen {first}")
+        elif ioc_type == "cve":
+            nvd = _data(modules_raw, "NVD")
+            metrics = (nvd.get("metrics") or {}).get("cvssMetricV31") or []
+            cvss = (metrics[0].get("cvssData") or {}) if metrics and isinstance(metrics[0], dict) else {}
+            if cvss.get("baseScore") is not None:
+                severity = f" {cvss['baseSeverity']}" if cvss.get("baseSeverity") else ""
+                bits.append(f"CVSS {cvss['baseScore']}{severity}")
+            epss = _data(modules_raw, "EPSS").get("epss")
+            if epss is not None:
+                bits.append(f"EPSS {round(float(epss) * 100, 2):g}%")
+            kev = _data(modules_raw, "KEV")
+            if kev.get("cveID") or kev.get("vulnerabilityName"):
+                ransom = " (ransomware use)" if kev.get("knownRansomwareCampaignUse") == "Known" else ""
+                bits.append(f"in CISA KEV{ransom}")
+            else:
+                bits.append("not in CISA KEV")
+            published = _day(nvd.get("published"))
+            if published:
+                bits.append(f"published {published}")
+        elif ioc_type == "url":
+            from urllib.parse import urlsplit
+
+            host = urlsplit(value).hostname or ""
+            if host:
+                bits.append(f"host {host}")
+        elif ioc_type == "email" and "@" in value[1:]:
+            bits.append(f"domain {value.rsplit('@', 1)[1]}")
+        linked = families(modules_raw)
+        if linked:
+            bits.append("linked to " + ", ".join(linked))
+    except Exception:  # a context line is a convenience; it never fails a lookup
+        return bits
+    return bits

@@ -6,9 +6,7 @@
 //   /api/ui/pivot   — PivotPanel related-IOC lookup
 //   /api/ui/cases   — Cases tab
 //   /api/ui/sources — Sources drawer + badge
-// The AlertTicker derives its high-severity items from the React
-// `results` state (the strip), so it tracks the actual enrichments
-// the analyst has cached.
+//   /api/ui/tabs    — which optional tabs have anything in them
 //
 // What remains here is pure rendering helpers that operate on
 // whatever record they get: IOC_FLAGS, HEUR_EXPLAIN, MITRE_MAP,
@@ -319,7 +317,13 @@ window.ssApi = async function (method, path, body) {
     try { const j = await r.json(); if (j && j.detail) detail = typeof j.detail === "string" ? j.detail : detail; } catch (e) {}
     throw new Error(detail);
   }
-  return await r.json();
+  const answer = await r.json();
+  // A write may have filled or emptied the watchlist, a case or a list:
+  // the tab strip re-reads its counts (/api/ui/tabs, a local read).
+  if (method !== "GET") {
+    try { window.dispatchEvent(new Event("ss-tabs-changed")); } catch (e) {}
+  }
+  return answer;
 };
 
 window.ssDownload = function (filename, text, mime) {
@@ -374,6 +378,23 @@ window.shadowscopeRecent = async function (limit) {
     if (tok) headers["Authorization"] = "Bearer " + tok;
   } catch (e) {}
   const r = await fetch("/api/ui/recent?limit=" + n, { headers });
+  if (!r.ok) {
+    const body = await r.text().catch(() => "");
+    throw new Error("HTTP " + r.status + " " + body.slice(0, 200));
+  }
+  return await r.json();
+};
+
+// One indicator from the local cache, in the strip's record shape; null
+// when it is not cached. Reads only: this never starts a lookup.
+window.shadowscopeCached = async function (value) {
+  const headers = {};
+  try {
+    const tok = sessionStorage.getItem("ss_api_token");
+    if (tok) headers["Authorization"] = "Bearer " + tok;
+  } catch (e) {}
+  const r = await fetch("/api/ui/cached?ioc=" + encodeURIComponent(String(value)), { headers });
+  if (r.status === 404) return null;
   if (!r.ok) {
     const body = await r.text().catch(() => "");
     throw new Error("HTTP " + r.status + " " + body.slice(0, 200));
