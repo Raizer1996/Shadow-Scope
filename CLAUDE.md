@@ -31,7 +31,7 @@
 
 ```
 ioc_tool/main.py              — entry point
-ioc_tool/ui/cli.py            — interactive menu + CLI flags
+ioc_tool/ui/cli.py            — CLI subcommands
 ioc_tool/core/enrich.py       — orchestrator (cache → fetch → score)
 ioc_tool/core/score.py        — per-source scoring + composite formula
 ioc_tool/core/database.py     — SQLite cache wrapper
@@ -67,7 +67,7 @@ docker-compose.yml            — single-service compose stack (named volume for
 pip install -r requirements.txt
 cp ioc_tool/.env.example ioc_tool/.env
 nano ioc_tool/.env       # paste keys
-python3 -m ioc_tool.main # interactive
+python3 -m ioc_tool.main # lists the commands
 ```
 
 Smoke test (after tests added):

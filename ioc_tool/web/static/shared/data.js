@@ -6,13 +6,11 @@
 //   /api/ui/pivot   — PivotPanel related-IOC lookup
 //   /api/ui/cases   — Cases tab
 //   /api/ui/sources — Sources drawer + badge
-// The AlertTicker derives its high-severity items from the React
-// `results` state (the strip), so it tracks the actual enrichments
-// the analyst has cached.
+//   /api/ui/tabs    — which optional tabs have anything in them
 //
 // What remains here is pure rendering helpers that operate on
 // whatever record they get: IOC_FLAGS, HEUR_EXPLAIN, MITRE_MAP,
-// PIVOT_KINDS, RISK_TIER, defangText.
+// PIVOT_KINDS, RISK_TIER, RECORD_TIER, defangText.
 
 window.SOURCES = [
   { id: "VirusTotal",     status: "ok",         latency_ms: 412, ioc_types: ["ip","domain","url","sha256"], key: "present" },
@@ -94,10 +92,26 @@ window.IOC_FLAGS = (ioc) => {
   if (ioc.modules.Heuristics?.data?.nrd?.age_days != null && ioc.modules.Heuristics.data.nrd.age_days < 30) {
     out.push({ k: "NRD", glyph: "◷", label: "NRD < 30d", color: "#fb923c", title: window.HEUR_EXPLAIN.NRD });
   }
-  // Cloud hosting
-  if (/cloudflare|aws|gcp|azure|akamai/i.test(JSON.stringify(ioc.modules))) {
-    out.push({ k: "CDN", glyph: "▤", label: "CDN-fronted", color: "#60a5fa", title: "Hosted behind a CDN/cloud provider. Take-down may require provider abuse contact." });
-  }
+  // What the indicator is, from the backend's class labels (core/classify.py):
+  // named evidence per label, instead of a word search over the raw payloads
+  // (which called a Tor exit "CDN-fronted" because a pulse mentioned a CDN).
+  // Anonymisers (Tor / VPN / proxy) are already drawn above from the anon block.
+  const CLASS_CHIPS = {
+    public_resolver: { k: "DNS",   glyph: "◎", color: "#34d399", hint: "Shared by a very large number of users: reports against it say little about one of them." },
+    scanner:         { k: "SCAN",  glyph: "⌖", color: "#fbbf24", hint: "Scans the whole internet: seeing it in logs is not a targeted event." },
+    common_service:  { k: "SVC",   glyph: "▣", color: "#34d399", hint: "Infrastructure of a common business service." },
+    cdn:             { k: "CDN",   glyph: "▤", color: "#60a5fa", hint: "Shared CDN edge: many unrelated sites behind it. Take-down goes through the provider's abuse contact." },
+    cloud:           { k: "CLOUD", glyph: "☁", color: "#60a5fa", hint: "Rented cloud hosting. Take-down goes through the provider's abuse contact." },
+    honeypot:        { k: "HPOT",  glyph: "◍", color: "#fbbf24", hint: "Reported as a honeypot." },
+    relay:           { k: "RELAY", glyph: "⇄", color: "#f59e0b", hint: "Privacy relay: the real client is hidden behind it." },
+    popular_site:    { k: "TOP",   glyph: "▲", color: "#34d399", hint: "On a list of the most visited sites." },
+    whitelisted:     { k: "WL",    glyph: "✓", color: "#34d399", hint: "Whitelisted by the source named." }
+  };
+  (Array.isArray(ioc.classes) ? ioc.classes : []).forEach(c => {
+    const chip = c && CLASS_CHIPS[c.key];
+    if (!chip) return;
+    out.push({ k: chip.k, glyph: chip.glyph, label: c.label, color: chip.color, title: `${chip.hint} Evidence: ${c.evidence || "n/a"}` });
+  });
   return out;
 };
 
@@ -165,6 +179,17 @@ window.RISK_TIER = (s) => {
   return        { tier: "SAFE",     short: "SAFE", idx: 0 };
 };
 
+// Tier of a whole record. The backend (core/score.py result_tier) says
+// UNKNOWN when no reputation source has a record of the indicator; a bare
+// score cannot tell that apart from SAFE. `score` overrides the record's own
+// (the Enrich view recomputes it when sources are switched off).
+window.RECORD_TIER = (r, score) => {
+  const s = score != null ? score : (r ? r.final_score : 0);
+  const base = window.RISK_TIER(s);
+  if (r && r.tier === "UNKNOWN" && base.tier === "SAFE") return { tier: "UNKNOWN", short: "UNK", idx: 0 };
+  return base;
+};
+
 // Defang helpers — replaces . with [.] and :// with [://] in URLs/domains/IPs.
 window.defangText = (s) => {
   if (!s) return s;
@@ -189,6 +214,7 @@ window.shadowscopeFetch = async function (ioc, opts) {
   if (opts.defang)   params.set("defang", "true");
   if (opts.summary)  params.set("summary", "true");
   if (opts.no_cache) params.set("no_cache", "true");
+  if (opts.deep)     params.set("deep", "true");
   const headers = {};
   try {
     const tok = sessionStorage.getItem("ss_api_token");
@@ -222,6 +248,7 @@ window.shadowscopeFetchStream = async function (ioc, opts, handlers) {
   const params = new URLSearchParams({ ioc: String(ioc).trim() });
   if (opts.defang)   params.set("defang", "true");
   if (opts.no_cache) params.set("no_cache", "true");
+  if (opts.deep)     params.set("deep", "true");
   const headers = { "Accept": "text/event-stream" };
   try {
     const tok = sessionStorage.getItem("ss_api_token");
@@ -290,7 +317,13 @@ window.ssApi = async function (method, path, body) {
     try { const j = await r.json(); if (j && j.detail) detail = typeof j.detail === "string" ? j.detail : detail; } catch (e) {}
     throw new Error(detail);
   }
-  return await r.json();
+  const answer = await r.json();
+  // A write may have filled or emptied the watchlist, a case or a list:
+  // the tab strip re-reads its counts (/api/ui/tabs, a local read).
+  if (method !== "GET") {
+    try { window.dispatchEvent(new Event("ss-tabs-changed")); } catch (e) {}
+  }
+  return answer;
 };
 
 window.ssDownload = function (filename, text, mime) {
@@ -345,6 +378,23 @@ window.shadowscopeRecent = async function (limit) {
     if (tok) headers["Authorization"] = "Bearer " + tok;
   } catch (e) {}
   const r = await fetch("/api/ui/recent?limit=" + n, { headers });
+  if (!r.ok) {
+    const body = await r.text().catch(() => "");
+    throw new Error("HTTP " + r.status + " " + body.slice(0, 200));
+  }
+  return await r.json();
+};
+
+// One indicator from the local cache, in the strip's record shape; null
+// when it is not cached. Reads only: this never starts a lookup.
+window.shadowscopeCached = async function (value) {
+  const headers = {};
+  try {
+    const tok = sessionStorage.getItem("ss_api_token");
+    if (tok) headers["Authorization"] = "Bearer " + tok;
+  } catch (e) {}
+  const r = await fetch("/api/ui/cached?ioc=" + encodeURIComponent(String(value)), { headers });
+  if (r.status === 404) return null;
   if (!r.ok) {
     const body = await r.text().catch(() => "");
     throw new Error("HTTP " + r.status + " " + body.slice(0, 200));

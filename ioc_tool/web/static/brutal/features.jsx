@@ -1,5 +1,5 @@
 // Brutalist — new feature components: MITRE strip, WHOIS timeline,
-// alert ticker, pattern overlay, freshness, pivot panel, drill chips, source toggle.
+// pattern overlay, freshness, pivot panel, drill chips, source toggle.
 
 // ─────────── MITRE ATT&CK strip ───────────
 
@@ -740,58 +740,6 @@ function CrtshBlock({ ioc, fmt }) {
 function dateAgo(days) {
   const d = new Date(Date.now() - days * 86400000);
   return d.toISOString().slice(0, 10);
-}
-
-// ─────────── Header alert ticker ───────────
-
-function AlertTicker({ results, setActiveIoc, setTab, fmt }) {
-  // Derived directly from the recent strip — every record there is a
-  // real cached enrichment. We surface only HIGH+ (≥60) so the ticker
-  // reads as an alert stream, not a generic activity log. Delta uses
-  // `prev_score` → `final_score` to show movement; first-seen records
-  // have prev_score == final_score, so delta = 0 reads as steady.
-  const alerts = (results || [])
-    .filter(r => r.final_score >= 60)
-    .slice(0, 14)
-    .map(r => ({
-      id: r.id,
-      ioc: r.ioc,
-      type: r.type,
-      score: r.final_score,
-      delta: r.final_score - (r.prev_score ?? r.final_score),
-    }));
-  if (alerts.length === 0) return null;
-
-  const onClick = (a) => {
-    setActiveIoc(a.id);
-    setTab("enrich");
-  };
-
-  return (
-    <div className="ticker">
-      <div className="ticker-prefix">
-        <span className="ticker-pulse" />
-        <span>LIVE · CRIT/HIGH</span>
-      </div>
-      <div className="ticker-track">
-        <div className="ticker-row">
-          {[...alerts, ...alerts].map((a, i) => {
-            const s = sevOf(a.score);
-            return (
-              <span key={`${a.id}-${i}`} className="ticker-item" onClick={() => onClick(a)}>
-                <span className="ti-score" style={{color: s.fg, borderColor: s.fg}}>{a.score}</span>
-                <span className="ti-ioc">{fmt(a.ioc)}</span>
-                <span className="ti-delta" style={{color: a.delta > 0 ? "var(--high)" : a.delta < 0 ? "var(--safe)" : "var(--ink-3)"}}>
-                  {a.delta > 0 ? "↑+" : a.delta < 0 ? "↓" : "·"}{a.delta !== 0 && Math.abs(a.delta)}
-                </span>
-                <span className="ti-sep">│</span>
-              </span>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 // ─────────── Pivot panel: related IOCs ───────────
@@ -1571,6 +1519,16 @@ function NetworkGeoPanel({ ioc, results, setActiveIocId }) {
   const g = _geoFor(ioc);
   const ref = React.useRef(null);
   const mapRef = React.useRef(null);
+  // Street-map tiles come from openstreetmap.org, which then sees the area
+  // being looked at. Off by default: the map draws a plain grid instead.
+  const [tiles, setTiles] = React.useState(() => {
+    try { return localStorage.getItem("ss_map_tiles") === "1"; } catch (e) { return false; }
+  });
+  const toggleTiles = () => {
+    const next = !tiles;
+    try { localStorage.setItem("ss_map_tiles", next ? "1" : "0"); } catch (e) {}
+    setTiles(next);
+  };
 
   // Build beacon DOM for one IOC. Centralised so active + secondary beacons
   // share the same structure — they only differ via the ``active`` class.
@@ -1643,11 +1601,19 @@ function NetworkGeoPanel({ ioc, results, setActiveIocId }) {
       attributionControl: true,
       preferCanvas: true,
     });
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 18,
-      attribution: '© OSM',
-      className: "ss-tile",
-    }).addTo(map);
+    if (tiles) {
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 18,
+        attribution: '© OSM',
+        className: "ss-tile",
+      }).addTo(map);
+    } else {
+      // Offline base: a 30° grid with the equator and prime meridian marked.
+      const grid = { color: "#2f2f2f", weight: 1, interactive: false };
+      const axis = { color: "#4f4f4f", weight: 1, interactive: false };
+      for (let lat = -60; lat <= 60; lat += 30) L.polyline([[lat, -180], [lat, 180]], lat === 0 ? axis : grid).addTo(map);
+      for (let lon = -180; lon <= 180; lon += 30) L.polyline([[-85, lon], [85, lon]], lon === 0 ? axis : grid).addTo(map);
+    }
 
     // Build the set of secondary beacons from the rest of the enriched
     // session. Active IOC always gets a beacon (drawn last → on top).
@@ -1697,7 +1663,7 @@ function NetworkGeoPanel({ ioc, results, setActiveIocId }) {
         mapRef.current = null;
       }
     };
-  }, [ioc.id, g && g.lat, g && g.lon, (results || []).length, ioc.final_score, JSON.stringify(ioc.anon || {})]);
+  }, [ioc.id, g && g.lat, g && g.lon, (results || []).length, ioc.final_score, JSON.stringify(ioc.anon || {}), tiles]);
 
   if (!g) return null;
   return (
@@ -1708,6 +1674,13 @@ function NetworkGeoPanel({ ioc, results, setActiveIocId }) {
           {g.lat != null && g.lon != null
             ? `${g.lat.toFixed(3)}° · ${g.lon.toFixed(3)}°`
             : "no coords"}
+          <button type="button" className="ngp-tiles" onClick={toggleTiles}
+                  title={tiles
+                    ? "Street map is on: tiles load from openstreetmap.org, which sees the area shown. Click to go back to the offline grid."
+                    : "Offline grid: nothing leaves this PC. Click to load a street map from openstreetmap.org (that site then sees the area shown, not the indicator)."}
+                  style={{ marginLeft: 10, padding: "0 6px", background: "transparent", color: "inherit", border: "1px solid currentColor", font: "inherit", cursor: "pointer" }}>
+            {tiles ? "street map: on" : "street map: off"}
+          </button>
         </span>
       </div>
       <div ref={ref} className="ngp-map" />

@@ -630,24 +630,86 @@ RISK_TIERS = (
 )
 
 
-def risk_tier(score):
+UNKNOWN_TIER = "Unknown"
+
+# Modules that describe an indicator without anyone vouching for or against
+# it: its own structure, its registration, and context-only lookups. Every
+# other module is an *opinion*: a party that has a record of the indicator.
+DESCRIPTIVE_MODULES = frozenset({
+    "URL", "Email", "Heuristics", "WHOIS", "Allowlist",
+    "Shodan", "IPinfo", "Censys", "rDNS", "PDNS", "ASN", "crt.sh",
+})
+
+
+def count_opinions(modules) -> int:
+    """How many reputation sources have a record of the indicator.
+
+    A source that answers "never seen it" is dropped from ``modules`` by the
+    orchestrator, so presence means "known to this source", whatever the
+    score. ``Host`` (a URL's host) counts when the host itself has opinions.
+    """
+    if not isinstance(modules, dict):
+        return 0
+    total = 0
+    for name, entry in modules.items():
+        if name in DESCRIPTIVE_MODULES or not isinstance(entry, dict):
+            continue
+        if name == "Host":
+            data = entry.get("data")
+            try:
+                known = int((data or {}).get("opinions") or 0) if isinstance(data, dict) else 0
+            except (TypeError, ValueError):
+                known = 0
+            total += 1 if known > 0 else 0
+            continue
+        total += 1
+    return total
+
+
+def risk_tier(score, opinions=None):
     """Map a 0-100 composite score to its tier label.
 
-    Single source of truth for Safe / Low / Medium / High / Critical —
-    the table in ``docs/ARCHITECTURE.md``. Every surface (CLI table,
-    ``show``, ``--json``/``--csv``/``--stix``/``--md``, LLM prompt,
-    dashboard ``window.RISK_TIER``) must derive its label from here so
+    Single source of truth for Unknown / Safe / Low / Medium / High /
+    Critical — the table in ``docs/ARCHITECTURE.md``. Every surface (CLI
+    table, ``show``, ``--json``/``--csv``/``--stix``/``--md``, LLM prompt,
+    dashboard ``window.RECORD_TIER``) must derive its label from here so
     one IOC never reads as "Medium" in one place and "High" in another.
-    Safe-by-default on ``None`` / non-numeric input.
+
+    ``opinions`` is the number of reputation sources that have a record of
+    the indicator (:func:`count_opinions`). With ``opinions == 0`` a score
+    below the Low floor reads **Unknown**, not Safe: nobody vouched for it,
+    nobody was asked successfully, or nobody has seen it. Evidence from the
+    indicator's own structure still raises the tier as before.
+    ``opinions=None`` (not known, e.g. a bare number) keeps the plain
+    score-to-tier mapping. Safe-by-default on ``None`` / non-numeric input.
     """
     try:
         s = int(score)
     except (TypeError, ValueError):
-        return "Safe"
+        return UNKNOWN_TIER if opinions == 0 else "Safe"
     for floor, label in RISK_TIERS:
         if s >= floor:
             return label
-    return "Safe"
+    return UNKNOWN_TIER if opinions == 0 else "Safe"
+
+
+def result_tier(result) -> str:
+    """Tier label for a whole enrichment result.
+
+    Uses the result's own ``opinions`` when present, else counts them from
+    ``modules``. An allowlisted result was deliberately not looked up and
+    reads Safe.
+    """
+    if not isinstance(result, dict):
+        return "Safe"
+    final = result.get("final_score")
+    if result.get("allowlisted"):
+        return risk_tier(final)
+    opinions = result.get("opinions")
+    if not isinstance(opinions, int) or isinstance(opinions, bool):
+        modules = result.get("modules")
+        opinions = count_opinions(modules) if isinstance(modules, dict) else None
+    return risk_tier(final, opinions)
 
 
 SCORE_VERSION = 2
