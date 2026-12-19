@@ -1475,7 +1475,7 @@ _FILTER_KEYS = ("q", "type", "min_score", "max_score", "verdict", "case",
 
 @app.get("/api/ui/search", dependencies=[Depends(require_token)])
 def ui_search(
-    q: str | None = Query(None, max_length=500, description="Free text; every word must match somewhere"),
+    q: str | None = Query(None, max_length=500, description="Free text; every word must match somewhere, as a whole word (a * at an end lifts that)"),
     type: str | None = Query(None, max_length=80, description="Comma-separated IOC types"),
     min_score: int | None = Query(None, ge=0, le=100),
     max_score: int | None = Query(None, ge=0, le=100),
@@ -1485,7 +1485,7 @@ def ui_search(
     has_notes: bool | None = Query(None),
     since_days: int | None = Query(None, ge=1, le=3650, description="Seen within the last N days"),
     min_change: int | None = Query(None, ge=1, le=100, description="Score moved by at least this much at its last step"),
-    deep: bool = Query(True, description="Also scan the raw text of cached source answers"),
+    deep: bool = Query(False, description="Also scan the raw text of cached source answers"),
     sort: str = Query("score"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),

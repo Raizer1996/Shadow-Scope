@@ -368,13 +368,16 @@ def search_cache(
     verdict: str = "",
     case: str = "",
     watched: bool | None = None,
-    deep: bool = True,
+    deep: bool = False,
     limit: int = 25,
 ) -> dict[str, Any]:
     """Search everything stored locally — no network, no API spend.
 
     ``query`` words must all match somewhere: indicator, verdict, notes, case,
-    tags, malware family, or (``deep``) the raw text sources returned. Use
+    tags or malware family. A word finds an indicator by any part of it, and
+    text as a whole word (``tor`` finds "Tor exit", not "vector"); end a word
+    with ``*`` for a prefix. ``deep=true`` also reads the raw text the sources
+    returned (org names, hostnames; noisier). Use
     ``"quoted phrases"`` for exact text. ``types`` is comma-separated
     (ip,domain,url,hash,cve,asn). ``verdict`` / ``case`` take a value, ``any``
     or ``none``. Each row says where it matched and how far its score moved
