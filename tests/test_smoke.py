@@ -97,7 +97,7 @@ def test_cli_parser_builds_with_all_subcommands():
     )
     assert set(subparsers_action.choices.keys()) == {
         'enrich', 'shodan', 'show', 'serve', 'supervise',
-        'cases', 'watch', 'history', 'diff', 'cache',
+        'cases', 'watch', 'history', 'diff', 'cache', 'feeds', 'triage',
     }
 
 

@@ -385,6 +385,23 @@ window.shadowscopeRecent = async function (limit) {
   return await r.json();
 };
 
+// One indicator from the local cache, in the strip's record shape; null
+// when it is not cached. Reads only: this never starts a lookup.
+window.shadowscopeCached = async function (value) {
+  const headers = {};
+  try {
+    const tok = sessionStorage.getItem("ss_api_token");
+    if (tok) headers["Authorization"] = "Bearer " + tok;
+  } catch (e) {}
+  const r = await fetch("/api/ui/cached?ioc=" + encodeURIComponent(String(value)), { headers });
+  if (r.status === 404) return null;
+  if (!r.ok) {
+    const body = await r.text().catch(() => "");
+    throw new Error("HTTP " + r.status + " " + body.slice(0, 200));
+  }
+  return await r.json();
+};
+
 // Cases — list every case in the workspace with members + derived
 // severity / opened-at. Used by CasesView; replaces the hardcoded
 // window.CASES demo list.

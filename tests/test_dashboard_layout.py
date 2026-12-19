@@ -141,3 +141,48 @@ def test_stylesheets_carry_no_rule_for_a_removed_layout():
     for gone in (".hero-splitter", ".watch-stream", ".watch-row", ".score-num-big", ".geo-panel", ".timeline-zone"):
         assert gone not in css, gone
     assert css.count("{") == css.count("}")
+
+
+# ---------------------------------------------------------------------------
+# Deep link: /ui#ioc=<value> opens an indicator from the local cache
+# ---------------------------------------------------------------------------
+
+
+def _deep_link_handler() -> str:
+    app = _read("app.jsx")
+    return app[app.index("// DEEP-LINK-START"):app.index("// DEEP-LINK-END")]
+
+
+def test_deep_link_is_read_on_load_and_when_the_address_changes():
+    app = _read("app.jsx")
+    assert "seeded.then(openDeepLink)" in app                       # after the strip, so it ends up open
+    assert 'addEventListener("hashchange", openDeepLink)' in app
+    assert 'removeEventListener("hashchange", openDeepLink)' in app
+    helper = _function(app, "deepLinkIoc")
+    assert "/^#ioc=(.+)$/" in helper and "decodeURIComponent" in helper and "2048" in helper
+
+
+def test_deep_link_only_reads_the_cache_and_never_starts_a_lookup():
+    """Anything can open a link, so opening one must not send an indicator anywhere."""
+    handler = _deep_link_handler()
+    assert "window.shadowscopeCached(value)" in handler
+    for lookup in ("onEnrich", "shadowscopeFetch", "shadowscopePivot", "/api/ui/enrich"):
+        assert lookup not in handler, lookup
+    reader = (STATIC / "shared" / "data.js").read_text(encoding="utf-8")
+    body = reader[reader.index("window.shadowscopeCached"):]
+    body = body[:body.index("\n};") + 3]
+    assert "/api/ui/cached?ioc=" in body and "encodeURIComponent" in body
+    assert "r.status === 404) return null" in body
+    assert "enrich" not in body
+
+
+def test_deep_link_to_an_uncached_indicator_waits_in_the_input_bar():
+    handler = _deep_link_handler()
+    assert "setPrefill(" in handler and "press ENRICH" in handler
+    app = _read("app.jsx")
+    assert "prefill={prefill}" in app
+    bar = _function(app, "InputBar")
+    assert "setValue(prefill.text)" in bar
+    # filling the bar is all it does: the lookup stays behind the button
+    effect = bar[bar.index("if (!prefill) return;"):bar.index("}, [prefill]);")]
+    assert "onEnrich" not in effect and "submit" not in effect

@@ -20,7 +20,7 @@
   - **IPQualityScore** — Fraud and risk scoring
   - **IPinfo** — Organization and ASN details
   - **Tor Detection** — Identifies active Tor exit nodes
-  - **WHOIS** — Domain creation dates and registrar info
+  - **WHOIS** — Domain creation dates and registrar info, read over RDAP (HTTPS, from the domain's own registry); WHOIS on port 43 only for TLDs without RDAP
   - **URLhaus** — abuse.ch malicious URL database (free abuse.ch Auth-Key)
   - **ThreatFox (abuse.ch)** — fresh community-shared IOCs (free abuse.ch Auth-Key)
   - **MalwareBazaar (abuse.ch)** — hash → malware family + sample metadata (free abuse.ch Auth-Key)
@@ -177,7 +177,7 @@ The MCP server reads the **same** `.env` and cache as the CLI and the dashboard 
 the per-user home when installed, `SHADOWSCOPE_HOME` overrides). If `list_sources` shows keyed sources as not
 configured, check that file — a repeated key is reported in `_env_warnings`.
 
-Exposes `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` plus the local-only analyst tools `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list` over stdio, running the same pipeline and cache as the CLI (no REST server required).
+Exposes `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats`, `triage` (ranks the indicators of a pasted text from local data only) plus the local-only analyst tools `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `record` (verdict, note and case in one call), `list_cases`, `watchlist`, `user_list`, `delete_ioc` over stdio, running the same pipeline and cache as the CLI (no REST server required).
 
 **Enrich a single IOC** (IP / domain / URL / hash / CVE)
 
@@ -247,6 +247,34 @@ python3 -m ioc_tool.main shodan 1.1.1.1
 python3 -m ioc_tool.main show 8.8.8.8
 ```
 
+**Ask only some sources** — refresh one answer without spending the rest
+
+```bash
+python3 -m ioc_tool.main enrich 44d88612fea8a8f36de82e1278abb02f --only virustotal
+python3 -m ioc_tool.main enrich suspicious.example --only otx,urlscan --no-cache
+```
+
+Only the named sources are contacted. Every other source shows its last stored answer, and the score covers all of it.
+
+**Triage** — which of the indicators in this log matter? Local data only, nothing is sent
+
+```bash
+python3 -m ioc_tool.main triage firewall.log            # top ten, ranked: block / watch / ignore / unknown
+cat alert.txt | python3 -m ioc_tool.main triage - --top 0 --json
+python3 -m ioc_tool.main triage firewall.log --live     # second step: look the shown ones up (spends quota)
+```
+
+Every indicator is counted, internal addresses are skipped, and the rest is checked against your block/allow lists, the downloaded lists (Feodo, SSLBL, Tor exits, CISA KEV), the offline feeds below and the cache. `unknown` means no local data has seen it, not that it is clean; the summary line names local data that is missing or old.
+
+**Offline feeds** — keep the URLhaus and ThreatFox dumps on this machine
+
+```bash
+python3 -m ioc_tool.main feeds update     # feeds need ABUSECH_AUTH_KEY; also refreshes Feodo, SSLBL, Tor, KEV
+python3 -m ioc_tool.main feeds status
+```
+
+The copies take about 150 MB in the data folder. With a copy present, a URLhaus or ThreatFox lookup still gets an answer when the query API is rate-limited, down or has no key. The dashboard server and the MCP server refresh the copies once a day (`SHADOWSCOPE_FEEDS=manual` or `off` to stop that). The download address contains your Auth-Key, so ShadowScope never prints, logs or stores it.
+
 **Help at any level**
 
 ```bash
@@ -281,7 +309,7 @@ The CLI entry name is `shadowscope` when installed; from a checkout use `python3
 
 Add `?defang=true` to any enrichment endpoint to defang the returned `ioc` field. Add `?summary=true` to `/enrich`, `/enrich/bulk`, or `/extract` to attach an LLM-generated `llm_summary` field via local Ollama (omitted when Ollama is unreachable). Auth (`SHADOWSCOPE_API_TOKEN`) and CORS (`SHADOWSCOPE_CORS_ORIGINS`, comma-separated, default `*`) are env-configurable. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#rest-api) for the full breakdown.
 
-**Web dashboard** — once the server is up, open `http://localhost:8765/ui` for a minimal terminal-themed UI: paste one IOC, a comma/newline list, or a full text blob and the page picks the right call (`/enrich`, `/enrich/bulk`, or `/extract`) automatically. An indicator's page opens with the verdict, one line of context and the evidence table; analyst tools, the radar, the map and history are collapsed sections. The Indicators tab is one table of everything stored locally: search it, filter it, see what changed, paste a list or import a STIX / CSV file. The page works offline: its libraries and font ship with the app, and opening it contacts no other host (the map's street tiles from OpenStreetMap are off until you switch them on). It is iframe-embeddable into the homelab secops dashboard via `?token=<bearer>` in the URL. See the **Dashboard** section in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#dashboard) for the embed pattern.
+**Web dashboard** — once the server is up, open `http://localhost:8765/ui` for a minimal terminal-themed UI: paste one IOC, a comma/newline list, or a full text blob and the page picks the right call (`/enrich`, `/enrich/bulk`, or `/extract`) automatically. An indicator's page opens with the verdict, one line of context and the evidence table; analyst tools, the radar, the map and history are collapsed sections. `http://localhost:8765/ui#ioc=<indicator>` opens a stored indicator directly (from the local cache only; a link never starts a lookup). The Indicators tab is one table of everything stored locally: search it, filter it, see what changed, paste a list or import a STIX / CSV file. The page works offline: its libraries and font ship with the app, and opening it contacts no other host (the map's street tiles from OpenStreetMap are off until you switch them on). It is iframe-embeddable into the homelab secops dashboard via `?token=<bearer>` in the URL. See the **Dashboard** section in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#dashboard) for the embed pattern.
 
 <!-- TODO: dashboard screenshot -->
 

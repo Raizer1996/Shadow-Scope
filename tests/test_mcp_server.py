@@ -130,9 +130,11 @@ def _seeded(_isolated_db, monkeypatch):
 def test_analyst_tools_are_registered():
     names = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
     assert {
-        "search_cache", "related_indicators", "ioc_timeline", "report", "set_verdict",
-        "add_note", "list_cases", "assign_case", "watchlist", "user_list",
+        "search_cache", "related_indicators", "ioc_timeline", "report", "record",
+        "list_cases", "watchlist", "user_list", "delete_ioc", "triage",
     } <= names
+    # One tool records a conclusion; the three it replaced are gone.
+    assert not names & {"set_verdict", "add_note", "assign_case"}
 
 
 def test_search_cache(_seeded):
@@ -147,7 +149,7 @@ def test_tools_refuse_uncached_or_unsupported_input(_seeded):
     for tool in (mcp_server.related_indicators, mcp_server.ioc_timeline):
         assert tool("198.51.100.99")["cached"] is False
         assert "unsupported" in tool("not an ioc")["error"]
-    assert mcp_server.add_note("198.51.100.99", "x")["cached"] is False
+    assert mcp_server.record("198.51.100.99", note="x")["cached"] is False
 
 
 def test_related_timeline_and_report(_seeded):
@@ -164,21 +166,27 @@ def test_related_timeline_and_report(_seeded):
     assert "error" in mcp_server.report(case="nope")
 
 
-def test_verdict_note_case_roundtrip(_seeded):
-    assert mcp_server.set_verdict("203.0.113.10", "False Positive", "our scanner")["verdict"]["verdict"] == "false_positive"
-    assert "error" in mcp_server.set_verdict("203.0.113.10", "pwned")
-    assert mcp_server.set_verdict("203.0.113.10", "clear")["verdict"] is None
-    assert [n["body"] for n in mcp_server.add_note("203.0.113.10", "  blocked on fw ")["notes"]] == ["blocked on fw"]
-    assert "error" in mcp_server.add_note("203.0.113.10", "   ")
+def test_record_verdict_note_case_roundtrip(_seeded):
+    ip = "203.0.113.10"
+    out = mcp_server.record(ip, verdict="False Positive", note="our scanner")
+    assert out["recorded"] == ["verdict"]
+    assert (out["verdict"]["verdict"], out["verdict"]["note"]) == ("false_positive", "our scanner")
+    assert out["notes"] == [] and out["case"] is None           # with a verdict the note is its reason
 
-    assert mcp_server.assign_case("203.0.113.10", "op-nov") == {"ioc": "203.0.113.10", "case": "op-nov"}
+    assert mcp_server.record(ip, verdict="clear")["verdict"] is None
+    out = mcp_server.record(ip, note="  blocked on fw ")
+    assert out["recorded"] == ["note"] and [n["body"] for n in out["notes"]] == ["blocked on fw"]
+
+    out = mcp_server.record(ip, case="op-nov")
+    assert out["recorded"] == ["case"] and out["case"] == "op-nov"
     cases = mcp_server.list_cases()["cases"]
     assert cases == [{
         "case": "op-nov", "status": "open", "description": None, "max_score": 90,
-        "indicators": [{"ioc": "203.0.113.10", "type": "ip", "score": 90}],
+        "indicators": [{"ioc": ip, "type": "ip", "score": 90}],
     }]
     assert "# Case report: op-nov" in mcp_server.report(case="op-nov")["markdown"]
-    assert mcp_server.assign_case("203.0.113.10", "")["case"] is None
+    out = mcp_server.record(ip, case="none")
+    assert out["recorded"] == ["case removed"] and out["case"] is None
     # The case itself stays (empty) until deleted from the dashboard.
     assert mcp_server.list_cases()["cases"][0]["indicators"] == []
 
@@ -236,3 +244,101 @@ def test_bootstrap_loads_env_from_shadowscope_home(monkeypatch, tmp_path, capsys
             os.environ.pop(key, None)
         mcp_server.envfile.load(str(tmp_path / "none.env"))  # reset recorded warnings
     assert "_env_warnings" not in mcp_server.list_sources()
+
+
+# ---------------------------------------------------------------------------
+# triage: local data only
+# ---------------------------------------------------------------------------
+
+
+def test_triage_tool_is_local_and_compact(_isolated_db, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("triage must not enrich")
+
+    for name in ("enrich_ioc", "enrich_ioc_async", "enrich_many", "_run_source"):
+        monkeypatch.setattr(mcp_server.enrich, name, boom)
+    known = _db.add_or_update_ioc("203.0.113.10", "ip")
+    _db.update_last_score(known, 90, 2)
+    _db.set_last_opinions(known, 2)
+    text = "drop 203.0.113.10\ndrop 203.0.113.10\ndrop 192.0.2.44 from 192.168.1.5\nsee hxxp://new[.]example/x\n"
+
+    out = mcp_server.triage(text)
+    assert out["total"] == 4 and out["skipped"]["internal"] == 1 and out["more"] == 0
+    assert out["counts"] == {"block": 1, "watch": 0, "ignore": 0, "unknown": 2}
+    first = out["results"][0]
+    assert set(first) == {"ioc", "type", "seen", "score", "tier", "action", "why"}
+    assert (first["ioc"], first["seen"], first["action"], first["tier"]) == ("203.0.113.10", 2, "block", "Critical")
+    assert out["summary"].startswith("3 checked locally: 1 block, 0 watch, 0 ignore, 2 unknown.")
+    assert "URLhaus feed missing" in out["gaps"]                         # named, not counted as "no hit"
+
+    short = mcp_server.triage(text, top=1, defang_output=True)
+    assert len(short["results"]) == 1 and short["more"] == 2
+    assert short["results"][0]["ioc"] == "203[.]0[.]113[.]10"
+
+
+def test_triage_tool_refuses_oversized_text():
+    out = mcp_server.triage("x" * (mcp_server._MAX_TEXT + 1))
+    assert "too long" in out["error"]
+
+
+# ---------------------------------------------------------------------------
+# delete_ioc: reports first, deletes only when confirmed
+# ---------------------------------------------------------------------------
+
+
+def test_delete_ioc_needs_confirm(_isolated_db):
+    ioc_id = _db.add_or_update_ioc("203.0.113.10", "ip")
+    _db.add_enrichment(ioc_id, "OTX", {"pulses": 1}, 10)
+    _db.add_note(ioc_id, "keep or not?")
+
+    dry = mcp_server.delete_ioc("203[.]0[.]113[.]10")
+    assert dry["deleted"] is False and dry["would_remove"]["enrichments"] == 1 and dry["would_remove"]["notes"] == 1
+    assert _db.get_ioc_id("203.0.113.10") is not None
+
+    done = mcp_server.delete_ioc("203.0.113.10", confirm=True)
+    assert done["deleted"] is True and done["removed"]["notes"] == 1
+    assert _db.get_ioc_id("203.0.113.10") is None
+    assert mcp_server.delete_ioc("203.0.113.10", confirm=True)["cached"] is False
+
+
+def test_record_everything_in_one_call_and_nothing_on_bad_input(_seeded):
+    ip = "203.0.113.10"
+    out = mcp_server.record("203[.]0[.]113[.]10", verdict="malicious", note="c2 beacon in proxy log", case="  op   dec ")
+    assert out["recorded"] == ["verdict", "case"] and out["case"] == "op dec"
+    assert out["verdict"]["verdict"] == "malicious" and out["verdict"]["note"] == "c2 beacon in proxy log"
+
+    # A bad verdict stops the whole call: no note, no case change.
+    bad = mcp_server.record(ip, verdict="pwned", note="should not be stored", case="other")
+    assert "verdict must be one of" in bad["error"]
+    again = mcp_server.record(ip, note="second look")
+    assert [n["body"] for n in again["notes"]] == ["second look"] and again["case"] == "op dec"
+    assert again["verdict"]["verdict"] == "malicious"
+
+    assert "nothing to record" in mcp_server.record(ip)["error"]
+    assert "nothing to record" in mcp_server.record(ip, verdict=" ", note="  ", case=" ")["error"]
+    # Clearing a verdict with a note keeps the note as a free note.
+    out = mcp_server.record(ip, verdict="clear", note="was a test host")
+    assert out["recorded"] == ["verdict cleared", "note"] and out["verdict"] is None
+    assert sorted(n["body"] for n in out["notes"]) == ["second look", "was a test host"]
+
+
+# ---------------------------------------------------------------------------
+# enrich_ioc(only=...): named sources only
+# ---------------------------------------------------------------------------
+
+
+def test_enrich_ioc_only_is_passed_on_and_bad_names_stop_the_call(_isolated_db, monkeypatch):
+    seen: list[dict] = []
+
+    async def fake_async(value, ioc_type, **kwargs):
+        seen.append(kwargs)
+        return {"ioc": value, "type": ioc_type, "final_score": 0, "modules": {}, "only": kwargs.get("only")}
+
+    monkeypatch.setattr(mcp_server.enrich, "enrich_ioc_async", fake_async)
+    out = asyncio.run(mcp_server.enrich_ioc("203.0.113.10", only="vt, OTX"))
+    assert seen == [{"no_cache": False, "only": ["VirusTotal", "OTX"]}] and out["only"] == ["VirusTotal", "OTX"]
+
+    bad = asyncio.run(mcp_server.enrich_ioc("203.0.113.10", only="banana"))
+    assert "unknown source(s): banana" in bad["error"] and "VirusTotal" in bad["sources"]
+    asyncio.run(mcp_server.enrich_ioc("203.0.113.10"))
+    assert len(seen) == 2 and seen[1] == {"no_cache": False}        # a plain call is unchanged

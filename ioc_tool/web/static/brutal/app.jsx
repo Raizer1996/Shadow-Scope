@@ -22,12 +22,32 @@ function sevOfRecord(r, score) {
 
 // ─────────── App root ───────────
 
+// The indicator a deep link names: everything after "#ioc=" (so a URL
+// indicator needs no escaping beyond "#"), percent-decoded. null for no
+// link, an empty one, or one too long to be an indicator.
+function deepLinkIoc() {
+  const m = /^#ioc=(.+)$/.exec(window.location.hash || "");
+  if (!m) return null;
+  let value = m[1];
+  try { value = decodeURIComponent(value); } catch (e) { /* not percent-encoded: as written */ }
+  value = value.trim();
+  return value && value.length <= 2048 ? value : null;
+}
+
 function App() {
   const [tab, setTab] = useState("enrich");
   const [helpOpen, setHelpOpen] = useState(false);
   const [defang, setDefang] = useState(false);
   const [density, setDensity] = useState("normal");
   const [llm, setLlm] = useState(false);
+  // Is a local model server up? Until the answer is in, and when it is not,
+  // the summary checkbox is not shown: it could only produce nothing.
+  const [llmOk, setLlmOk] = useState(false);
+  useEffect(() => {
+    window.ssApi("GET", "/api/ui/sources")
+      .then(r => { const ok = !!(r && r.llm && r.llm.available); setLlmOk(ok); if (!ok) setLlm(false); })
+      .catch(() => {});
+  }, []);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [results, setResults] = useState([]);
   const [activeIocId, setActiveIocId] = useState(null);
@@ -36,6 +56,8 @@ function App() {
   // Pending IOC string for the in-flight enrich call. Drives the skeleton
   // card so the user sees instant feedback instead of the stale active row.
   const [pendingIoc, setPendingIoc] = useState(null);
+  // {text, n}: text a deep link leaves in the input bar (n makes a repeat count).
+  const [prefill, setPrefill] = useState(null);
   // Streaming progress meta: total source count from the SSE `meta` event so
   // the skeleton can render "landed/total" instead of an unbounded spinner.
   const [streamProgress, setStreamProgress] = useState(null);
@@ -79,13 +101,46 @@ function App() {
   // Reset disabled sources when navigating to a different IOC
   useEffect(() => { setDisabledSources(new Set()); }, [activeIocId]);
 
+  // Deep link: /ui#ioc=<value> opens that indicator from the local cache.
+  // A link can be opened by anything (another program, a page in the
+  // browser), so it only ever reads: an indicator that is not cached is
+  // put in the input bar and waits there for the ENRICH button.
+  // DEEP-LINK-START
+  const openDeepLink = useCallback(() => {
+    const value = deepLinkIoc();
+    if (!value || !window.shadowscopeCached) return;
+    const want = value.toLowerCase();
+    const inStrip = resultsRef.current.find(r => r.ioc.toLowerCase() === want);
+    if (inStrip) { setActiveIocId(inStrip.id); setTab("enrich"); return; }
+    window.shadowscopeCached(value)
+      .then(record => {
+        setTab("enrich");
+        if (record) {
+          // already on the strip (the usual case right after load): leave its order alone
+          setResults(prev => prev.some(r => r.id === record.id) ? prev : [record, ...prev.filter(r => r.ioc !== record.ioc)]);
+          setActiveIocId(record.id);
+          return;
+        }
+        setPrefill(p => ({ text: value, n: (p ? p.n : 0) + 1 }));
+        const toast = document.createElement("div");
+        toast.className = "pivot-toast";
+        toast.textContent = "// not in the local cache: press ENRICH to look it up";
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), 4500);
+      })
+      .catch(err => {
+        console.warn("[shadowscope] /api/ui/cached failed:", err.message);
+      });
+  }, []);
+  // DEEP-LINK-END
+
   // Seed the recent strip from real cache on mount. Silent failure —
   // dashboard renders the empty-state prompt and waits for the user to
   // enrich something. We never fall back to demo fixtures here so the
-  // UI always reflects actual workspace state.
+  // UI always reflects actual workspace state. The deep link is read
+  // once the strip is in, so its indicator ends up the open one.
   useEffect(() => {
-    if (!window.shadowscopeRecent) return;
-    window.shadowscopeRecent(8)
+    const seeded = !window.shadowscopeRecent ? Promise.resolve() : window.shadowscopeRecent(8)
       .then(rows => {
         if (!Array.isArray(rows) || rows.length === 0) return;
         setResults(rows);
@@ -94,6 +149,9 @@ function App() {
       .catch(err => {
         console.warn("[shadowscope] /api/ui/recent failed:", err.message);
       });
+    seeded.then(openDeepLink);
+    window.addEventListener("hashchange", openDeepLink);
+    return () => window.removeEventListener("hashchange", openDeepLink);
   }, []);
 
   // Clear just the recent strip (UI state). Does NOT touch the SQLite
@@ -346,7 +404,7 @@ function App() {
       {!booted && <BootScreen onDone={() => { try { sessionStorage.setItem("ss_booted", "1"); } catch (e) {} setBooted(true); }} />}
       <PatternDefs />
       <TopBar tab={tab} setTab={setTab} tabCounts={tabCounts} setSourcesOpen={setSourcesOpen} setHelpOpen={setHelpOpen} />
-      <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} enriching={enriching} />
+      <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} llmOk={llmOk} enriching={enriching} prefill={prefill} />
 
       <main className="main">
         {tab === "enrich" && <EnrichView ioc={activeIoc} fmt={fmt} llm={llm} results={results} setResults={setResults} setActiveIocId={setActiveIocId} disabledSources={disabledSources} setDisabledSources={setDisabledSources} onPivot={onPivot} onEnrich={onEnrich} enriching={enriching} clearRecentStrip={clearRecentStrip} pendingIoc={pendingIoc} streamProgress={streamProgress} />}
@@ -584,10 +642,16 @@ function ClockLive() {
 
 // ─────────── Input Bar ───────────
 
-function InputBar({ onEnrich, defang, setDefang, llm, setLlm, enriching }) {
+function InputBar({ onEnrich, defang, setDefang, llm, setLlm, llmOk, enriching, prefill }) {
   const [value, setValue] = useState("");
   const taRef = useRef(null);
   const submit = () => { onEnrich(value); };
+  // A deep link to an indicator that is not cached leaves it here, unsent.
+  useEffect(() => {
+    if (!prefill) return;
+    setValue(prefill.text);
+    if (taRef.current) taRef.current.focus();
+  }, [prefill]);
 
   // ── Hash a file locally ────────────────────────────────────────────────
   // The file is read and hashed inside this browser tab (WebCrypto). Only
@@ -640,7 +704,7 @@ function InputBar({ onEnrich, defang, setDefang, llm, setLlm, enriching }) {
       />
       <div className="inputbar-controls">
         <label className="chk"><input type="checkbox" checked={defang} onChange={(e) => setDefang(e.target.checked)} /><span>defang</span></label>
-        <label className="chk"><input type="checkbox" checked={llm} onChange={(e) => setLlm(e.target.checked)} /><span>LLM verdict</span></label>
+        {llmOk && <label className="chk" title="Adds a short summary written by the local model (Ollama). One indicator at a time, no live progress."><input type="checkbox" checked={llm} onChange={(e) => setLlm(e.target.checked)} /><span>LLM verdict</span></label>}
         <input ref={fileRef} type="file" style={{ display: "none" }} onChange={(e) => { hashFile(e.target.files && e.target.files[0]); e.target.value = ""; }} />
         <button className="btn-outline" onClick={() => fileRef.current && fileRef.current.click()} disabled={enriching || (fileInfo && fileInfo.busy)}
                 title="Pick a file (or drop one on this bar). It is hashed inside the browser and never uploaded — only its SHA-256 is looked up.">
