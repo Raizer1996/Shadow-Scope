@@ -115,7 +115,8 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/modules/ip_quality_score.py` | IPQS fraud score |
 | `ioc_tool/modules/ipinfo_mod.py` | IPinfo ASN/org/geo |
 | `ioc_tool/modules/tor.py` | Match against Tor exit-node list |
-| `ioc_tool/modules/whois_mod.py` | Domain WHOIS lookup |
+| `ioc_tool/modules/whois_mod.py` | Domain registration data: RDAP first (`rdap.py`), WHOIS on port 43 as the fallback |
+| `ioc_tool/modules/rdap.py` | RDAP domain lookup at the registry named by the IANA bootstrap file; maps the answer onto the WHOIS record's keys |
 | `ioc_tool/modules/urlhaus.py` | abuse.ch URLhaus malicious URL / host lookup (no API key) |
 | `ioc_tool/modules/threatfox.py` | abuse.ch ThreatFox IOC lookup (ip/domain/url/hash, no API key) |
 | `ioc_tool/modules/malwarebazaar.py` | abuse.ch MalwareBazaar hash lookup (sample + family, no API key) |
@@ -240,6 +241,10 @@ Shown as chips in the dashboard, a `Class:` line in the CLI detail view and Mark
 - **Auto-prune**: at most once per process per workspace per day; silent on failure so it can never break the enrichment path.
 - **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use); `delete <ioc>` removes one indicator with everything stored about it (source answers, index rows, notes, tags and case membership, score history, watch entry, verdict; `database.delete_ioc`, one transaction, block/allow entries kept). The same delete is `DELETE /api/ui/ioc?ioc=` (dashboard: Analyst section, asks twice) and the MCP tool `delete_ioc`, which only reports until `confirm=true`.
 - **Effect**: repeat queries within freshness TTL hit cache → no API spend; long-term disk growth is bounded by retention.
+
+### Registration data: RDAP, then WHOIS
+
+The `WHOIS` source reads a domain's registration over RDAP (`modules/rdap.py`). The registry to ask comes from the IANA bootstrap file (`https://data.iana.org/rdap/dns.json`), kept as `data/rdap_dns.json` for a week (a stale copy is used when IANA does not answer), so a domain is sent to its own registry only. The registrable name is asked (`a.b.shop.example` -> `shop.example`). `to_record()` maps the answer onto the keys the WHOIS record always had (`creation_date`, `expiration_date`, `updated_date` as naive-UTC ISO text, `registrar`, `name_servers`, `status`, `dnssec`, and `org` / `country` when not redacted) plus `source: "rdap"` and `rdap_server`, so scoring, the new-domain heuristic, the timeline and the dashboard are unchanged. A 404 from the registry means the name does not exist (no hit). When the TLD has no RDAP service, or the service fails, `whois_mod` falls back to python-whois on port 43. `SHADOWSCOPE_RDAP=off` skips RDAP. Requests are counted under the `rdap` source key; the stored source key stays `whois`.
 
 ### Context line
 

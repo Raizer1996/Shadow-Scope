@@ -184,6 +184,17 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Domain registration data comes over RDAP; WHOIS is the fallback.**
+  WHOIS on port 43 is plain text in a different layout per registry,
+  and does not pass a web proxy. The `WHOIS` source now asks the
+  domain's registry over RDAP (HTTPS + JSON), found through the IANA
+  bootstrap file (kept locally for a week), so the domain goes to its
+  own registry only. The record keeps its keys (`creation_date`,
+  `registrar`, `name_servers`, ...) and gains `source: "rdap"` and
+  `rdap_server`; dates are always naive-UTC ISO text. A registry's
+  "not found" is a no-hit. TLDs without an RDAP service, and a
+  registry whose service fails, still go through python-whois.
+  `SHADOWSCOPE_RDAP=off` restores WHOIS only.
 - **The dashboard's "LLM verdict" checkbox is shown only when it can
   work.** Ticked without a model behind it, it switched the lookup to
   the slower non-streaming path and added nothing. The server now asks
