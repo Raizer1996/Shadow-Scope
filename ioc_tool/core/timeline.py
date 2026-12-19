@@ -192,13 +192,18 @@ def _local_events(ioc_id: int) -> list[dict[str, Any]]:
                                  detail=ioc["verdict_note"]))
 
     previous: int | None = None
-    for point in database.get_score_history(ioc_id, limit=500):
+    history = database.get_score_history(ioc_id, limit=500)
+    # The opinion count is stored for the latest run only, so only the newest
+    # point can read "Unknown"; older points keep the plain score tier.
+    opinions = database.get_last_opinions(ioc_id)
+    for index, point in enumerate(history):
         at = _local(point["recorded_at"])
         value = int(point["score"])
         if at is None or value == previous:
             continue  # only changes are news
-        label = (f"Score {value} · {score.risk_tier(value)}" if previous is None
-                 else f"Score {previous} → {value} · {score.risk_tier(value)}")
+        tier = score.risk_tier(value, opinions if index == len(history) - 1 else None)
+        label = (f"Score {value} · {tier}" if previous is None
+                 else f"Score {previous} → {value} · {tier}")
         events.append(_event(at, "score", label, detail=None if previous is None else f"{value - previous:+d}"))
         previous = value
 

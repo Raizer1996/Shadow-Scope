@@ -555,7 +555,7 @@ class TestURLhaus:
         )
 
     def test_calculate_urlhaus_score_other_hit(self) -> None:
-        """A hit with no url_status (e.g. host-level) defaults to 80."""
+        """A hit with neither url_status nor a urls list defaults to 80."""
         assert score_mod.calculate_urlhaus_score({"query_status": "ok"}) == 80
 
     def test_calculate_urlhaus_score_none(self) -> None:
@@ -1085,7 +1085,7 @@ class TestOTX:
         )
 
     def test_otx_score_with_adversary(self) -> None:
-        """A pulse naming an adversary = strong signal regardless of count → 90."""
+        """A pulse naming an adversary is a soft vote: anyone can type that field."""
         assert (
             score_mod.calculate_otx_score(
                 {
@@ -1093,7 +1093,7 @@ class TestOTX:
                     "reputation": 0,
                 }
             )
-            == 90
+            == 25
         )
 
     def test_otx_score_many_pulses_no_strong(self) -> None:
