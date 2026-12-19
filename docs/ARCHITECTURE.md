@@ -86,8 +86,9 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | Path | Purpose |
 |------|---------|
 | `ioc_tool/main.py` | Entry point: loads `.env` (location from `core/paths.py`), forces UTF-8 stdio on Windows, hands off to `ui.cli.main()` |
-| `ioc_tool/ui/cli.py` | Argparse subcommands (`enrich`, `show`, `shodan`, `cases`, `history`, `diff`, `watch`, `cache`, `serve`, `supervise`); no arguments prints the list |
+| `ioc_tool/ui/cli.py` | Argparse subcommands (`enrich`, `show`, `shodan`, `cases`, `history`, `diff`, `watch`, `cache`, `feeds`, `serve`, `supervise`); no arguments prints the list |
 | `ioc_tool/core/parser.py` | Detect IOC type from string |
+| `ioc_tool/core/feeds.py` | Offline feeds: downloads the URLhaus and ThreatFox dumps, keeps them in `data/feeds.db`, answers lookups from that copy. Never downloads on a lookup; never logs or stores the download address (it holds the Auth-Key) |
 | `ioc_tool/core/related.py` | Related indicators for one cached IOC (same case / family / network / domain, hosts named in its data, shared tags). Reads SQLite only |
 | `ioc_tool/core/search.py` | Search over the local cache (indicators, verdicts, notes, cases, tags, indexed fields, raw source text) with structured filters. Reads SQLite only |
 | `ioc_tool/core/urlinfo.py` | Local structure analysis, no network: `analyse_url` (host / port / path / extension / parameters + flags) and `analyse_email` (free / disposable provider, role mailbox, look-alike domain). Persisted as the `URL` and `Email` modules |
@@ -239,6 +240,21 @@ Shown as chips in the dashboard, a `Class:` line in the CLI detail view and Mark
 - **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use).
 - **Effect**: repeat queries within freshness TTL hit cache → no API spend; long-term disk growth is bounded by retention.
 
+### Offline feeds (`core/feeds.py`)
+
+abuse.ch publishes the URLhaus and ThreatFox databases as files. A copy on this machine answers a lookup without sending the indicator anywhere and without a query.
+
+| Feed | File | Holds | Looked up by |
+|------|------|-------|--------------|
+| URLhaus | `recent.csv` | URLs added in the past 30 days | URL (scheme and host lower-cased, trailing `/` dropped); host of those URLs (domain or IP) |
+| ThreatFox | `full.csv.zip` | every current indicator (abuse.ch expires them after 6 months) | IP (`ip:port` rows filed under the IP), domain, URL, hash |
+
+- **Store**: `data/feeds.db`, its own SQLite file (`feed_rows`, `feed_meta`), apart from the main database: large (about 150 MB for roughly 175 000 URLhaus and 190 000 ThreatFox rows, December 2026), rebuilt whole on each update, not worth a backup. One keyed table without a second index; each row's data is zlib-compressed JSON. Rows are stored in the shape of the query APIs' answers, so `calculate_urlhaus_score` / `calculate_threatfox_score` read them unchanged; a feed answer carries `via: "feed"` and `feed_date`.
+- **Update**: `shadowscope feeds update [urlhaus|threatfox] [--force]`, and a daemon thread in the dashboard server and the MCP server (`start_background_refresh`: first check after 5 s, then hourly, downloads only a copy older than `SHADOWSCOPE_FEED_TTL_HOURS`, default 24). A lock file keeps it to one update per feed across processes. The new rows replace the old in one transaction; a download that fails, or a file with no usable row (changed format, error page), leaves the previous copy in place. Downloads and archive members above 400 MB are refused; an archive must hold exactly one file.
+- **The download address is a secret.** The files are served at `https://<host>/v2/files/exports/<Auth-Key>/<file>`. The address is built in `feeds._fetch` only, sent without following redirects, and never written to a log, an exception message, a result or the store; a filter drops urllib3 debug records that hold the key while the download runs. A failure is reported as a reason (`HTTP 403`, `timeout`, `request failed (<ExceptionType>)`). A key with characters that do not belong in an address is refused before any request.
+- **Use**: a lookup never downloads. `modules/urlhaus.py` and `modules/threatfox.py` ask their query API first; when it does not answer (no Auth-Key, rate limit, timeout, error status, body that is not JSON) they read the feed. An API that answered "no results" is believed: it knows more than the dump. `shadowscope feeds status`, `/api/ui/sources` (`feeds`) and the MCP `list_sources` tool (`_feeds`) show what is present and how old.
+- **Switch**: `SHADOWSCOPE_FEEDS=auto` (default) / `manual` (only the command updates) / `off` (no update, lookups ignore the copy).
+
 ## LLM verdict
 
 Optional natural-language layer on top of the structured enrichment. After `core.score` produces the composite risk, callers can opt in (`--summary` on the CLI, `?summary=true` on the API) to have `core.llm.summarize()` call a local Ollama HTTP server and return a 2-3 sentence analyst-grade verdict that names the dominant signals and recommends a next action.
@@ -279,6 +295,9 @@ All secrets in `.env` (gitignored). Template: `ioc_tool/.env.example` (also ship
 | `RATELIMIT_<SOURCE>` / `RATELIMIT_<SOURCE>_DISABLE` | Per-source overrides for any bucket in `_DEFAULT_BUCKETS` (vt, otx, pdns, …). Format mirrors `RATELIMIT_WEBHOOK`. |
 | `SHADOWSCOPE_FAILOVER_DISABLE` | `1` disables the VT→OTX failover described above. |
 | `CACHE_TTL_HOURS` | Refetch threshold (default 24 h, float ok). |
+| `SHADOWSCOPE_FEEDS` | Offline feeds: `auto` (default; the server and the MCP server keep them fresh), `manual` (only `shadowscope feeds update`), `off` (ignored). |
+| `SHADOWSCOPE_FEED_TTL_HOURS` | Age after which a feed copy is downloaded again (default 24). |
+| `URLHAUS_FEED_FILE`, `THREATFOX_FEED_FILE` | Another export file name than `recent.csv` / `full.csv.zip` (plain file names only; `.zip` is unpacked). |
 | `URL_HOST_FLOOR` | `0` stops a URL lookup from also enriching the URL's host (default on: a URL never scores below its host). |
 | `RETENTION_DAYS` | Per-(ioc, source) row age cap before the in-process janitor prunes (default 90 d). |
 | `AUTO_PRUNE` | `0` disables the in-process janitor entirely. |

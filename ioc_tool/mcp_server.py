@@ -31,6 +31,7 @@ from ioc_tool.core import (
     enrich,
     envfile,
     extractor,
+    feeds,
     llm,
     parser,
     paths,
@@ -289,6 +290,8 @@ def list_sources() -> dict[str, Any]:
     problems = envfile.warnings()
     if problems:
         out["_env_warnings"] = problems  # key names and line numbers only, never values
+    # Local copies of the abuse.ch dumps: present, row count, age.
+    out["_feeds"] = {"mode": feeds.mode(), "items": feeds.status()}
     return out
 
 
@@ -553,6 +556,8 @@ def _bootstrap() -> None:
 
 def main() -> None:
     _bootstrap()
+    # Keeps the offline feeds fresh while the server runs (auto mode, key set).
+    feeds.start_background_refresh()
     try:
         server.run(transport="stdio")
     except KeyboardInterrupt:  # pragma: no cover

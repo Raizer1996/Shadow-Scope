@@ -45,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .. import __version__
-from ..core import classify, database, enrich, extractor, output, parser, userlists
+from ..core import classify, database, enrich, extractor, feeds, output, parser, userlists
 from ..core import defang as defang_mod
 from ..core import llm as llm_mod
 from ..core import score as score_mod
@@ -309,6 +309,8 @@ async def _attach_eventbus() -> None:
     request lifecycle.
     """
     eventbus.attach(asyncio.get_running_loop())
+    # Keeps the offline feeds fresh while the server runs (auto mode, key set).
+    feeds.start_background_refresh()
 
 
 @app.on_event("shutdown")
@@ -873,6 +875,8 @@ def ui_sources() -> dict[str, Any]:
     env_warnings = envfile.warnings()
     return {
         "env_warnings": env_warnings,
+        # Local copies of the abuse.ch dumps: present, row count, age.
+        "feeds": {"mode": feeds.mode(), "items": feeds.status()},
         "sources": sources,
         "total": len(sources),
         "ok": sum(1 for s in sources if s["status"] in ("ok", "local")),

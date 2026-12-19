@@ -14,6 +14,7 @@ from ..core import (
     database,
     enrich,
     extractor,
+    feeds,
     parser,
     paths,
 )
@@ -1005,6 +1006,84 @@ def handle_show(args: argparse.Namespace) -> None:
             )
 
 
+def _feeds_status_table() -> Table:
+    t = Table(title="Offline feeds")
+    t.add_column("Feed")
+    t.add_column("File")
+    t.add_column("Rows", justify="right")
+    t.add_column("Downloaded (UTC)")
+    t.add_column("Age (h)", justify="right")
+    t.add_column("State")
+    for row in feeds.status():
+        if not row["present"]:
+            state = "[yellow]not downloaded[/yellow]"
+        elif row["fresh"]:
+            state = "[green]fresh[/green]"
+        else:
+            state = "[yellow]stale[/yellow]"
+        t.add_row(
+            row["name"],
+            row["file"],
+            str(row["rows"]) if row["present"] else "—",
+            str(row["fetched_at"] or "—").replace("T", " ").replace("+00:00", ""),
+            str(row["age_hours"]) if row["age_hours"] is not None else "—",
+            state,
+        )
+    return t
+
+
+def handle_feeds(args: argparse.Namespace) -> None:
+    """Offline feeds: ``status`` (default) and ``update``.
+
+    Nothing here prints the download address or the Auth-Key: a failed
+    update shows a short reason only.
+    """
+    from ..modules import _abusech
+
+    action = getattr(args, 'feeds_action', None) or 'status'
+    as_json = bool(getattr(args, 'json', False))
+    if action == 'update':
+        names = list(getattr(args, 'feed', None) or feeds.FEEDS)
+        unknown = [name for name in names if name not in feeds.FEEDS]
+        if unknown:
+            err_console.print(f"[red]No such feed: {', '.join(unknown)}. Feeds: {', '.join(feeds.FEEDS)}[/red]")
+            sys.exit(2)
+        results = [feeds.update(name, force=bool(getattr(args, 'force', False))) for name in names]
+        if as_json:
+            print(json.dumps({"results": results, "feeds": feeds.status()}, indent=2))
+        else:
+            for res in results:
+                name = feeds.FEEDS[res["feed"]].name
+                if res.get("skipped"):
+                    console.print(f"{name}: still fresh, not downloaded again ({res['rows']} rows). Use --force to refetch.")
+                elif res["ok"]:
+                    console.print(f"[green]{name}: updated, {res['rows']} rows[/green]")
+                else:
+                    err_console.print(f"[red]{name}: not updated: {res.get('reason')}[/red]")
+            console.print(_feeds_status_table())
+        if any(not res["ok"] for res in results):
+            sys.exit(1)
+        return
+    if as_json:
+        print(json.dumps({
+            "mode": feeds.mode(),
+            "auth_key_set": _abusech.configured(),
+            "feeds": feeds.status(),
+        }, indent=2))
+        return
+    console.print(_feeds_status_table())
+    mode = feeds.mode()
+    if mode == "off":
+        console.print("Feeds are switched off (SHADOWSCOPE_FEEDS=off): lookups do not read them.")
+    elif not _abusech.configured():
+        console.print(f"No {_abusech.ENV_VAR} set: the feeds cannot be downloaded.")
+    elif mode == "manual":
+        console.print("Updated only by `shadowscope feeds update` (SHADOWSCOPE_FEEDS=manual).")
+    else:
+        console.print("Kept fresh in the background while the dashboard or the MCP server runs; "
+                      "`shadowscope feeds update` fetches them now.")
+
+
 def handle_cases(args: argparse.Namespace) -> None:
     """List all cases, or list IOCs in a single case via ``--case <name>``."""
     database.init_db()
@@ -1743,6 +1822,27 @@ def build_parser() -> argparse.ArgumentParser:
         help='Rebuild the enrichment_fields pivot index from the enrichments table',
     )
 
+    # feeds — the local copies of the abuse.ch dumps
+    p_feeds = subparsers.add_parser(
+        'feeds',
+        help='Offline feeds: local copies of the URLhaus and ThreatFox dumps',
+    )
+    feeds_sub = p_feeds.add_subparsers(dest='feeds_action')
+    p_feeds_status = feeds_sub.add_parser('status', help='Show which feeds are on this machine and how old')
+    p_feeds_status.add_argument('--json', action='store_true', default=False, help='Print JSON')
+    p_feeds_update = feeds_sub.add_parser(
+        'update',
+        help='Download the feeds now (needs ABUSECH_AUTH_KEY); skips a feed that is still fresh',
+    )
+    p_feeds_update.add_argument(
+        'feed', nargs='*', default=[],
+        help='Which feeds (default: all): ' + ', '.join(feeds.FEEDS),
+    )
+    p_feeds_update.add_argument(
+        '--force', action='store_true', default=False, help='Download even when the copy is still fresh',
+    )
+    p_feeds_update.add_argument('--json', action='store_true', default=False, help='Print JSON')
+
     # cases — list cases or list IOCs for a case
     p_cases = subparsers.add_parser(
         'cases',
@@ -1907,6 +2007,8 @@ def main() -> None:
         handle_diff(args)
     elif args.command == 'cache':
         handle_cache(args)
+    elif args.command == 'feeds':
+        handle_feeds(args)
     else:
         parser_arg.print_help()
 

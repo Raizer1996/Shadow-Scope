@@ -247,6 +247,15 @@ python3 -m ioc_tool.main shodan 1.1.1.1
 python3 -m ioc_tool.main show 8.8.8.8
 ```
 
+**Offline feeds** — keep the URLhaus and ThreatFox dumps on this machine
+
+```bash
+python3 -m ioc_tool.main feeds update     # needs ABUSECH_AUTH_KEY; skips a copy younger than a day
+python3 -m ioc_tool.main feeds status
+```
+
+The copies take about 150 MB in the data folder. With a copy present, a URLhaus or ThreatFox lookup still gets an answer when the query API is rate-limited, down or has no key. The dashboard server and the MCP server refresh the copies once a day (`SHADOWSCOPE_FEEDS=manual` or `off` to stop that). The download address contains your Auth-Key, so ShadowScope never prints, logs or stores it.
+
 **Help at any level**
 
 ```bash

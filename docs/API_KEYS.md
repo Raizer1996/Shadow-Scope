@@ -43,6 +43,7 @@ Missing keys are non-fatal — that source is skipped, the others still run.
 - Signup: https://auth.abuse.ch/ (free; GitHub/Google/X login) → profile → **Auth-Key**.
 - Required since abuse.ch's 2024 "Community First" change: every query-API call without the `Auth-Key` header is answered `401 Unauthorized`. ShadowScope skips these three sources entirely when the variable is unset.
 - Feodo Tracker / SSL Blacklist bulk feeds stay keyless.
+- The same key downloads the offline feeds (`shadowscope feeds update`: URLhaus `recent.csv`, ThreatFox `full.csv.zip`). abuse.ch puts the key in the download address, so that address is treated as a secret: never logged, stored or shown.
 
 ### URLhaus (abuse.ch) — `ABUSECH_AUTH_KEY`
 - **Signup**: none — public API at https://urlhaus-api.abuse.ch/

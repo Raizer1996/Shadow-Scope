@@ -7,6 +7,20 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Offline feeds.** The URLhaus and ThreatFox database dumps can be kept
+  on this machine (`core/feeds.py`, stored in `data/feeds.db`): URLhaus
+  `recent.csv` (URLs added in the past 30 days) and ThreatFox
+  `full.csv.zip` (every current indicator). `shadowscope feeds update`
+  downloads them, `shadowscope feeds status` shows what is there and how
+  old; the dashboard server and the MCP server keep them fresh in the
+  background (once a day, `SHADOWSCOPE_FEEDS=auto|manual|off`). When the
+  URLhaus or ThreatFox query API does not answer (no key, rate limit,
+  timeout, error) the lookup now reads the local copy instead of
+  reporting nothing; an API answer still wins. The download needs
+  `ABUSECH_AUTH_KEY`, which abuse.ch puts in the download address: that
+  address is never logged, stored or shown, and a failed update reports
+  a short reason only. Feed state is listed in `/api/ui/sources` and the
+  MCP `list_sources` tool.
 - **Dashboard deep link.** `http://127.0.0.1:8765/ui#ioc=<indicator>`
   opens that indicator's page from the local cache, so other tools can
   link straight to it (defanged values work). A link only reads: an

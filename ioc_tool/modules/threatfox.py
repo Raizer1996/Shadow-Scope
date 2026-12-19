@@ -17,11 +17,16 @@ miss → ``None``.
 On a hit, the wire response contains a ``data`` array — we surface
 only the first entry (``data[0]``) to keep the return shape flat and
 consistent with the other enrichment modules.
+
+When the API does not answer at all (no Auth-Key, rate limit, timeout,
+an error status) :func:`enrich` reads the local copy of the ThreatFox
+dump instead (``core.feeds``), if there is one. An API that answered
+"no result" is believed.
 """
 
 from __future__ import annotations
 
-from ..core import http
+from ..core import feeds, http, parser
 from . import _abusech
 
 BASE_URL = "https://threatfox-api.abuse.ch/api/v1/"
@@ -31,15 +36,25 @@ TIMEOUT = 10  # seconds — preserve original tuned override
 _SOURCE = "threatfox"
 
 
-def enrich(value: str) -> dict | None:
+def enrich(value: str, ioc_type: str | None = None) -> dict | None:
     """Look up any IOC (ip, domain, url, hash) in ThreatFox.
 
     Returns the highest-confidence *exact* match from ``data[]`` on a hit
     (``query_status == "ok"``), or ``None`` on no-hit / network
-    error / non-200 status / malformed payload.
+    error / non-200 status / malformed payload. The local feed answers
+    when the API did not; ``ioc_type`` is worked out from the value when
+    it is not given.
     """
+    payload, answered = _query(value)
+    if answered:
+        return payload
+    return feeds.threatfox(value, ioc_type or parser.detect_type(value))
+
+
+def _query(value: str) -> tuple[dict | None, bool]:
+    """Ask the query API. ``(entry or None, answered)``; see ``urlhaus._query``."""
     if not _abusech.configured():
-        return None  # abuse.ch answers 401 without an Auth-Key; skip the round-trip
+        return None, False  # abuse.ch answers 401 without an Auth-Key; skip the round-trip
     response = http.post(
         _SOURCE,
         BASE_URL,
@@ -47,23 +62,22 @@ def enrich(value: str) -> dict | None:
         headers=_abusech.auth_headers(),
         timeout=TIMEOUT,
     )
-    if response is None:
-        return None
-
-    if response.status_code != 200:
-        return None
+    if response is None or response.status_code != 200:
+        return None, False
 
     try:
         payload = response.json()
     except ValueError:
-        return None
+        return None, False
+    if not isinstance(payload, dict):
+        return None, False
 
     if payload.get("query_status") != "ok":
-        return None
+        return None, True
 
     data = payload.get("data")
     if not data or not isinstance(data, list):
-        return None
+        return None, True
     # ``search_ioc`` is a *substring* search: "google.com" returns
     # sites.google.com/... and drive.google.com/... malware URLs. Taking
     # data[0] turned every popular apex into a ThreatFox "hit" (80). Only an
@@ -71,12 +85,12 @@ def enrich(value: str) -> dict | None:
     # IOCs, reported as a count for pivoting but never scored.
     exact = [d for d in data if isinstance(d, dict) and _is_exact(d, value)]
     if not exact:
-        return None
+        return None, True
     best = max(exact, key=lambda d: _conf(d))
     related = len(data) - len(exact)
     if related:
         best = {**best, "related_hits": related}
-    return best
+    return best, True
 
 
 def _conf(entry: dict) -> int:

@@ -61,3 +61,17 @@ def _disable_rate_limits():
             os.environ.pop(env_key, None)
         else:
             os.environ[env_key] = prev
+
+
+@pytest.fixture(autouse=True)
+def _isolated_feeds(monkeypatch, tmp_path_factory):
+    """Offline feeds: an empty store per test and no background download.
+
+    Without this a test would read the feed copy of whoever runs the suite,
+    and a test that starts the app would start the refresher, which
+    downloads from abuse.ch a few seconds later.
+    """
+    from ioc_tool.core import feeds
+
+    monkeypatch.setattr(feeds, "DB_FILE", str(tmp_path_factory.mktemp("feeds") / "feeds.db"))
+    monkeypatch.setenv("SHADOWSCOPE_FEEDS", "manual")
