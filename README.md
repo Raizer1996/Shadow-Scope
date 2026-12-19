@@ -203,8 +203,17 @@ python3 -m ioc_tool.main enrich -f iocs.txt
 **Extract IOCs from text**
 
 Paste a ticket, email body, or threat report and ShadowScope will pull every
-IP, domain, URL, hash, and email out (refanging on the way in) and enrich
-each one.
+IP, domain, URL, hash, email, CVE id and AS number out (refanging on the way
+in) and enrich each one.
+
+Some things are recognised and deliberately **not** looked up; they are
+listed with the reason instead of being dropped silently:
+
+- internal addresses and names (`10.x`, `192.168.x`, CGNAT, `*.local`,
+  `*.corp`, `*.lan`) — these never leave the machine, typed in directly or
+  found in text;
+- version numbers that look like an address (`v7.12.3.4`);
+- an MD5 or SHA-1 next to the SHA-256 of the same file (one lookup per file).
 
 ```bash
 python3 -m ioc_tool.main enrich --text "Saw 1.2.3.4 hit our firewall and email from attacker@evil.com"

@@ -101,7 +101,8 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/core/importer.py` | Import from STIX 2.x / CSV / plain text: `parse` (read-only preview) and `apply` (register indicators with case, tags, notes, verdict). No provider calls |
 | `ioc_tool/core/timeline.py` | Chronological events for one cached IOC: source-reported dates plus local history (score changes, verdicts, notes, cases, watchlist). Reads SQLite only |
 | `ioc_tool/core/defang.py` | Defang/refang IOC strings |
-| `ioc_tool/core/extractor.py` | Extract IOCs from arbitrary text blobs |
+| `ioc_tool/core/extractor.py` | Extract IOCs from arbitrary text blobs: IP, domain, URL (its host is listed as an indicator too), hash, e-mail, CVE id, AS number. `extract()` also returns `ignored`: values recognised and left out, each with a reason — `internal_address` / `internal_name`, `version_string` (`v1.2.3.4`), `same_file` (an MD5 or SHA-1 next to the SHA-256 of one file). `extract_iocs()` keeps the dict-only shape |
+| `ioc_tool/core/internal.py` | The one definition of an indicator that never leaves the machine: private, loopback, link-local, CGNAT, multicast and reserved addresses; single-label hosts and names under `.local` / `.corp` / `.lan` / `.internal` / `.home.arpa`. Used by the extractor (leave out, report) and by `core/allowlist.py` (short-circuit enrichment with `reason: internal`, no configuration needed). No network |
 | `ioc_tool/core/enrich.py` | Orchestrate per-source enrichment + cache lookups |
 | `ioc_tool/core/database.py` | SQLite wrapper (IOCs + enrichments tables) |
 | `ioc_tool/core/paths.py` | Resolves the `.env` file + `data/` dir: package dir in a checkout / Docker, per-user dir when installed from a wheel, `SHADOWSCOPE_HOME` overrides |
@@ -274,8 +275,8 @@ abuse.ch publishes the URLhaus and ThreatFox databases as files. A copy on this 
 
 `shadowscope triage <file|->` and the MCP tool `triage(text)` answer "which of these matter" for a log, an alert or a report, from local data only.
 
-1. **Find and count** (`find`): the extractor decides what an indicator is (defanged forms included); CVE ids are added; each is counted as often as it occurs. More than 5 000 distinct indicators: the rest is counted, not checked.
-2. **Skip internal** (`internal_reason`): private, loopback, link-local, carrier-NAT, multicast and reserved addresses; `localhost` and names under `.local`, `.lan`, `.internal`, `.intranet`, `.corp`, `.home`, `.localdomain`, `.home.arpa`; URLs on such hosts.
+1. **Find and count** (`find`): the extractor decides what an indicator is (defanged forms included); CVE ids are added; each is counted as often as it occurs. A host that is only ever written as part of a URL gets no row of its own (the URL's row carries the host's evidence). More than 5 000 distinct indicators: the rest is counted, not checked.
+2. **Skip internal** (`internal_reason`): whatever the extractor already set aside as internal (`core/internal.py`, the rule the whole app uses), plus triage's own wider list: private, loopback, link-local, carrier-NAT, multicast and reserved addresses; `localhost` and names under `.local`, `.lan`, `.internal`, `.intranet`, `.corp`, `.home`, `.localdomain`, `.home.arpa`; URLs on such hosts.
 3. **Check locally** (`check_local`), reading only: your allowlist (stops there: `ignore`), your blocklist (100), Feodo, SSLBL, Tor exits and CISA KEV as they are on disk (never refreshed here), the URLhaus and ThreatFox feeds, then the cache (last stored score, opinion count, your verdict). Local hits go through the same scorers and weights as a live lookup (`calculate_final_risk`); the result is the higher of that and the stored score. A URL is never better than its host.
 4. **Decide**: your verdict first (`malicious` → block, `benign` / `false_positive` → ignore, `suspicious` → at least watch); else score ≥ 60 `block`, ≥ 20 `watch`; below that `ignore` only when a source vouched for it (tier Safe), otherwise `unknown`. Unknown is not a clean bill: nothing local has seen it.
 5. **Rank** (`rank`): score, then how often it was seen; allowlisted last.

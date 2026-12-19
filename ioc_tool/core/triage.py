@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..modules import feodo, kev, sslbl, tor
-from . import allowlist, database, defang, extractor, feeds, parser, userlists
+from . import allowlist, database, defang, extractor, feeds, internal, parser, userlists
 from . import score as score_mod
 
 TOP_DEFAULT = 10
@@ -66,11 +66,24 @@ def find(text: str) -> list[tuple[str, str, int]]:
     """Indicators in ``text`` as ``(value, type, times seen)``, first seen first.
 
     What counts as an indicator is the extractor's call; this only adds CVE
-    ids and counts how often each one occurs.
+    ids, counts how often each one occurs, and leaves out a host that is
+    only ever written as part of a URL (the URL's row already carries the
+    host's evidence).
     """
+    return _scan(text)[0]
+
+
+def _scan(text: str) -> tuple[list[tuple[str, str, int]], list[tuple[str, str]]]:
+    """``(found, internal)``: the indicators, and the ones the extractor set aside as internal."""
     if not text:
-        return []
-    found = extractor.extract_iocs(text)
+        return [], []
+    extraction = extractor.extract(text)
+    found = extraction.iocs
+    set_aside = [
+        (entry["value"], entry["type"])
+        for entry in extraction.ignored
+        if str(entry.get("reason", "")).startswith("internal")
+    ]
     refanged = defang.refang(text)
 
     cves = Counter(m.upper() for m in _CVE_RE.findall(refanged))
@@ -95,17 +108,28 @@ def find(text: str) -> list[tuple[str, str, int]]:
             url_counts[token] += 1
     counts["url"] = url_counts
 
+    url_hosts = {host for url in by_type.get("url", []) if (host := _host_of(url))}
     out: list[tuple[str, str, int]] = []
     for ioc_type, values in by_type.items():
         tally = counts.get(ioc_type, Counter())
         for value in values:
             key = value.upper() if ioc_type == "cve" else value
-            out.append((value, ioc_type, max(1, tally.get(key, 0))))
-    return out
+            seen = tally.get(key, 0)
+            if ioc_type == "domain" and not seen and value.lower() in url_hosts:
+                continue  # never written on its own: its URL stands for it
+            out.append((value, ioc_type, max(1, seen)))
+    return out, set_aside
 
 
 def internal_reason(value: str, ioc_type: str) -> str | None:
-    """Why an indicator is internal (not worth a lookup), or None."""
+    """Why an indicator is internal (not worth a lookup), or None.
+
+    The shared rule in ``core/internal.py`` is asked as well, so triage never
+    calls something external that the rest of the app keeps on this machine.
+    """
+    shared = internal.reason(value, ioc_type)
+    if shared:
+        return shared.replace("_", " ")
     if ioc_type == "ip":
         try:
             ip = ipaddress.ip_address(value)
@@ -343,8 +367,8 @@ def triage(text: str) -> dict[str, Any]:
     ``results`` is the whole ranked list (callers cut it to the top).
     """
     data = LocalData()
-    found = find(text)
-    internal = [(v, t) for v, t, _ in found if internal_reason(v, t)]
+    found, set_aside = _scan(text)
+    internal = list(dict.fromkeys(set_aside + [(v, t) for v, t, _ in found if internal_reason(v, t)]))
     internal_set = set(internal)
     external = [(v, t, n) for v, t, n in found if (v, t) not in internal_set]
     over = max(0, len(external) - MAX_INDICATORS)
@@ -358,7 +382,7 @@ def triage(text: str) -> dict[str, Any]:
     counts = {name: sum(1 for e in results if e["action"] == name) for name in ACTIONS}
     state = data.state()
     result: dict[str, Any] = {
-        "total": len(found),
+        "total": len(external) + len(internal),  # the extractor sets internal ones aside
         "results": results,
         "counts": counts,
         "skipped": {"internal": len(internal), "over_limit": over},

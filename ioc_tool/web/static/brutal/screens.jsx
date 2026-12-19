@@ -24,7 +24,7 @@ function AddIndicatorsPanel({ setResults, fmt, onChanged }) {
     try { ex = await window.shadowscopeExtract(pasteText); }
     catch (e) { setRun({ total: 0, done: 0, failed: 0, degraded: 0, note: String(e.message || e) }); return; }
     const queue = ex.iocs.slice();
-    const note = [ex.truncated ? `${ex.truncated} over the 200 limit dropped` : "", ex.skipped ? `${ex.skipped} lines not recognised` : ""].filter(Boolean).join(" · ");
+    const note = [ex.truncated ? `${ex.truncated} over the 200 limit dropped` : "", ex.skipped ? `${ex.skipped} lines not recognised` : "", (ex.ignored || []).length ? `${ex.ignored.length} left out (internal, version number or duplicate hash)` : ""].filter(Boolean).join(" · ");
     if (queue.length === 0) { setRun({ total: 0, done: 0, failed: 0, degraded: 0, note: note || "no indicators found in that text" }); return; }
     await runQueue(queue, note);
   };

@@ -43,6 +43,15 @@ console = Console()
 err_console = Console(stderr=True)
 
 
+# Reasons the text extractor gives for leaving a value out, in plain words.
+_IGNORED_LABELS = {
+    "internal_address": "internal address",
+    "internal_name": "internal name",
+    "version_string": "version number, not an address",
+    "same_file": "weaker hash of a file already listed",
+}
+
+
 def _display_ioc(value: str, should_defang: bool) -> str:
     """Return the IOC string in the form expected by the user.
 
@@ -687,7 +696,8 @@ def handle_enrich(args: argparse.Namespace) -> None:
         blob_text = sys.stdin.read()
 
     if blob_text is not None:
-        extracted = extractor.extract_iocs(blob_text)
+        extraction = extractor.extract(blob_text)
+        extracted = extraction.iocs
         for bucket in extracted.values():
             iocs_to_process.extend(bucket)
         # One-line summary to stderr so analysts see what was pulled — but
@@ -701,6 +711,16 @@ def handle_enrich(args: argparse.Namespace) -> None:
                 else "Extracted 0 IOCs"
             )
             err_console.print(f"[dim]{summary}[/dim]")
+            # Say what was recognised and left out, so nothing looks lost.
+            if extraction.ignored:
+                by_reason: dict[str, list[str]] = {}
+                for item in extraction.ignored:
+                    by_reason.setdefault(item["reason"], []).append(item["value"])
+                for why, values in by_reason.items():
+                    shown = ", ".join(values[:5]) + (" ..." if len(values) > 5 else "")
+                    err_console.print(
+                        f"[dim]Not looked up ({_IGNORED_LABELS.get(why, why)}): {shown}[/dim]"
+                    )
     else:
         if getattr(args, 'ioc', None):
             iocs_to_process.append(args.ioc)
