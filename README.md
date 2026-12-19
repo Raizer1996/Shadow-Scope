@@ -34,13 +34,6 @@
   <img width="1341" height="529" alt="enrich result" src="https://github.com/user-attachments/assets/033a128a-68db-4fdd-8698-7d0f09439246" />
   <img width="363" height="422" alt="risk score" src="https://github.com/user-attachments/assets/6d584762-5951-4ebb-98b4-25b9395feb10" />
 
-- **Multi-Sandbox Analysis**
-  - **FileScan.IO** — Full file/URL analysis with report links
-  - **Hybrid Analysis** *(optional)* — Automated malware analysis
-  - **Joe Sandbox** *(optional)* — Deep malware analysis
-
-  <img width="1206" height="88" alt="sandbox result" src="https://github.com/user-attachments/assets/22f1c531-4fb1-4b20-af9b-bf52b6010282" />
-
 - **Smart Risk Scoring**
   - Composite risk score (0–100)
   - Color-coded tiers: **Safe**, **Low**, **Medium**, **High**, **Critical**, and **Unknown** when no reputation source has a record of the indicator (not the same as safe)
@@ -52,10 +45,9 @@
 
 - **LLM verdict (optional)** — 2-3 sentence natural-language reasoning via local Ollama. Pass `--summary` on the CLI or `?summary=true` on the API; configurable via `OLLAMA_BASE_URL` / `OLLAMA_MODEL`. Gracefully degrades to no-op when Ollama is unreachable
 
-- **Sleek CLI**
-  - Interactive menu system
+- **Plain CLI**
+  - One subcommand per job; no menu, no start-up banner, no network check before a command runs
   - Rich text formatting with tables and colors
-  - "Sniper Scope" banner and visual effects
 
 ## ⚡ Quick start
 
@@ -65,7 +57,7 @@ cd Shadow-Scope
 pip install -r requirements.txt
 cp ioc_tool/.env.example ioc_tool/.env
 nano ioc_tool/.env          # paste your API keys
-python3 -m ioc_tool.main    # interactive mode
+python3 -m ioc_tool.main    # lists the commands
 ```
 
 ## 🪟 Windows install
@@ -139,8 +131,8 @@ Windows notes:
 
 ## 💻 Usage
 
-ShadowScope uses discoverable argparse subcommands. Run with no arguments for the
-interactive menu, or pass a subcommand for a one-shot operation.
+ShadowScope uses discoverable argparse subcommands. Run with no arguments to list
+them, or pass a subcommand for a one-shot operation.
 
 > Paste defanged IOCs (`1[.]2[.]3[.]4`, `hxxp://evil[.]com`, `user[at]example[.]com`) — they're auto-refanged on input. Use `--defang` to defang results on output so reports are safe to share.
 
@@ -186,12 +178,6 @@ the per-user home when installed, `SHADOWSCOPE_HOME` overrides). If `list_source
 configured, check that file — a repeated key is reported in `_env_warnings`.
 
 Exposes `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` plus the local-only analyst tools `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list` over stdio, running the same pipeline and cache as the CLI (no REST server required).
-
-**Interactive mode**
-
-```bash
-python3 -m ioc_tool.main
-```
 
 **Enrich a single IOC** (IP / domain / URL / hash / CVE)
 
@@ -247,13 +233,6 @@ Scarce sources are asked only when it can change the answer: VirusTotal is skipp
 
 ```bash
 python3 -m ioc_tool.main enrich 8.8.8.8 --deep
-```
-
-**Sandbox analyze a file or URL** (file vs URL auto-detected)
-
-```bash
-python3 -m ioc_tool.main analyze sample.exe
-python3 -m ioc_tool.main analyze https://example.com/bad
 ```
 
 **Shodan-only host lookup**

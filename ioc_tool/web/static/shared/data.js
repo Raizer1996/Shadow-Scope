@@ -6,9 +6,6 @@
 //   /api/ui/pivot   — PivotPanel related-IOC lookup
 //   /api/ui/cases   — Cases tab
 //   /api/ui/sources — Sources drawer + badge
-// The AlertTicker derives its high-severity items from the React
-// `results` state (the strip), so it tracks the actual enrichments
-// the analyst has cached.
 //
 // What remains here is pure rendering helpers that operate on
 // whatever record they get: IOC_FLAGS, HEUR_EXPLAIN, MITRE_MAP,

@@ -324,7 +324,6 @@ function App() {
       {!booted && <BootScreen onDone={() => { try { sessionStorage.setItem("ss_booted", "1"); } catch (e) {} setBooted(true); }} />}
       <PatternDefs />
       <TopBar tab={tab} setTab={setTab} setSourcesOpen={setSourcesOpen} setHelpOpen={setHelpOpen} />
-      <AlertTicker results={results} setActiveIoc={setActiveIocId} setTab={setTab} fmt={fmt} />
       <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} enriching={enriching} />
 
       <main className="main">
@@ -460,7 +459,7 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
     { id: "watch",  label: "WATCH",  kbd: "g w",
       help: "Your watchlist: indicators to re-check, with the score change that should raise an alert. CHECK NOW fetches each one fresh." },
     { id: "cases",  label: "CASES",  kbd: "g c",
-      help: "Investigation cases — group IOCs by campaign (tag via `shadowscope tag <ioc> --case=name`). Empty until you tag IOCs." },
+      help: "Investigation cases: group indicators by campaign or incident. Assign one from an indicator's ANALYST section, or create an empty case here." },
     { id: "lists",  label: "LISTS",  kbd: "g l",
       help: "Your own blocklist and allowlist: exact indicators, CIDR ranges, domains with their subdomains. Blocked = scores 100; allowed = no lookups, scores 0." },
     { id: "diff",   label: "DIFF",   kbd: "g d",

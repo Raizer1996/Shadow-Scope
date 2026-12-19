@@ -138,25 +138,6 @@ ShadowScope's CVE pipeline pulls from three free, public sources. All three fire
 - **Used for**: ASN, organization, country/city, hostname
 - **Scope**: IP only
 
-## Sandbox (file & URL detonation)
-
-### FileScan.IO — `FILE_SCAN_IO`
-- **Signup**: https://www.filescan.io/users/register
-- **Free tier**: generous community tier (rate-limited)
-- **Used for**: file + URL static/dynamic analysis with report links
-- **Scope**: file, URL
-
-### Hybrid Analysis — `HYBRID_ANALYSIS_API_KEY` *(optional)*
-- **Signup**: https://www.hybrid-analysis.com/signup (Falcon Sandbox)
-- **Free tier**: vetted community access
-- **Used for**: automated malware analysis, behavioural reports
-- **Scope**: file, hash
-
-### Joe Sandbox Cloud — `JOE_SANDBOX_CLOUD_API_KEY` *(optional)*
-- **Signup**: https://www.joesandbox.com/#contact (paid; trial available)
-- **Used for**: deep malware analysis with detailed JSON/PDF reports
-- **Scope**: file
-
 ## Quick setup
 
 ```bash

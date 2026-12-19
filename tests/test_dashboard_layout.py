@@ -82,3 +82,21 @@ def test_one_asset_version_across_the_page():
     assert len(versions) == 1, versions
     own = re.findall(r'(?:src|href)="(/static/(?:brutal|shared)/[^"]+)"', html)
     assert own and all("?v=" in ref for ref in own)
+
+
+# ---------------------------------------------------------------------------
+# Batch 6: the LIVE ticker is gone
+# ---------------------------------------------------------------------------
+
+
+def test_live_ticker_is_gone():
+    for name in ("app.jsx", "features.jsx", "screens.jsx", "enrich-view.jsx", "styles.css", "v2-overrides.css"):
+        assert "ticker" not in _read(name).lower(), name
+
+
+def test_stylesheets_carry_no_rule_for_a_removed_layout():
+    """The old hero split, watch feed and score block left no rules behind."""
+    css = _read("styles.css") + _read("v2-overrides.css")
+    for gone in (".hero-splitter", ".watch-stream", ".watch-row", ".score-num-big", ".geo-panel", ".timeline-zone"):
+        assert gone not in css, gone
+    assert css.count("{") == css.count("}")

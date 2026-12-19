@@ -2111,9 +2111,6 @@ def list_sources() -> dict[str, bool]:
         "greynoise": bool(os.getenv("GREYNOISE_API_KEY")),
         "otx": bool(os.getenv("OTX_API_KEY")),
         "urlscan": bool(os.getenv("URLSCAN_API_KEY")),
-        "hybrid_analysis": bool(os.getenv("HYBRID_ANALYSIS_API_KEY")),
-        "joe_sandbox": bool(os.getenv("JOE_SANDBOX_CLOUD_API_KEY")),
-        "filescan_io": bool(os.getenv("FILE_SCAN_IO")),
         # abuse.ch query APIs need one shared Auth-Key (free): https://auth.abuse.ch/
         "urlhaus": bool(os.getenv("ABUSECH_AUTH_KEY")),
         "threatfox": bool(os.getenv("ABUSECH_AUTH_KEY")),

@@ -1,5 +1,4 @@
 import contextlib
-import glob
 import json
 import os
 import sqlite3
@@ -11,52 +10,31 @@ from . import paths
 # from a wheel (see core/paths.py).
 DATA_DIR = paths.DATA_DIR
 
-# Default DB is DATA_DIR/ioc.db — same path as before so any user who
-# never sets --workspace keeps working off their existing cache.
+# One database per data folder. For a separate one, point SHADOWSCOPE_HOME
+# at another folder (see core/paths.py).
 DB_PATH = os.path.join(DATA_DIR, 'ioc.db')
 
 
-def workspace_db_path(name: str) -> str:
-    """Return the SQLite file path for a named workspace.
+def removed_workspace_problem() -> str | None:
+    """Say so when ``SHADOWSCOPE_WORKSPACE`` is still set.
 
-    Named workspaces live alongside the default DB in the same data dir
-    (so the Docker volume mount at ``/app/ioc_tool/data`` continues to
-    persist all of them).
+    Named workspaces (``--workspace`` / ``SHADOWSCOPE_WORKSPACE``, one
+    ``ioc-<name>.db`` each) were removed. Ignoring the variable would put
+    the caller's lookups, notes and verdicts into the default database
+    without a word, so the entry points refuse to start instead. Returns
+    the message to show, or ``None`` when the variable is not set.
     """
+    name = (os.getenv("SHADOWSCOPE_WORKSPACE") or "").strip()
+    if not name:
+        return None
     safe = "".join(c for c in name if c.isalnum() or c in ("-", "_")) or "default"
-    return os.path.join(DATA_DIR, f"ioc-{safe}.db")
+    old = os.path.join(DATA_DIR, f"ioc-{safe}.db")
+    kept = f"Its data was not touched: {old}." if os.path.exists(old) else f"No file for it exists ({old})."
+    return (
+        f"SHADOWSCOPE_WORKSPACE is set to {name!r}, but named workspaces were removed. {kept} "
+        "For a separate database, point SHADOWSCOPE_HOME at its own folder, then unset SHADOWSCOPE_WORKSPACE."
+    )
 
-
-def set_workspace(name: str | None) -> str:
-    """Switch the active SQLite file by workspace name.
-
-    ``name`` is read from the CLI ``--workspace`` flag (or
-    ``SHADOWSCOPE_WORKSPACE`` env). ``None`` / empty string reverts to
-    the default ``ioc.db``. Returns the resolved DB path so callers can
-    log it if they want.
-    """
-    global DB_PATH
-    DB_PATH = os.path.join(DATA_DIR, 'ioc.db') if not name else workspace_db_path(name)
-    return DB_PATH
-
-
-def list_workspaces() -> list[dict]:
-    """Enumerate every workspace DB present on disk.
-
-    The default workspace appears as ``"default"`` (file ``ioc.db``).
-    Named workspaces are derived from ``ioc-<name>.db``. Each entry
-    carries the file path and on-disk byte size — useful for
-    ``shadowscope workspaces`` to show analysts what's available.
-    """
-    out: list[dict] = []
-    legacy = os.path.join(DATA_DIR, 'ioc.db')
-    if os.path.exists(legacy):
-        out.append({"name": "default", "path": legacy, "size": os.path.getsize(legacy)})
-    for path in sorted(glob.glob(os.path.join(DATA_DIR, "ioc-*.db"))):
-        base = os.path.basename(path)
-        name = base[len("ioc-"):-len(".db")]
-        out.append({"name": name, "path": path, "size": os.path.getsize(path)})
-    return out
 
 # Python 3.12 deprecated the default datetime → SQLite adapter and the
 # inverse text → datetime converter. Register an explicit handler so the
@@ -809,21 +787,6 @@ def list_iocs(case: str | None = None) -> list[dict]:
     return rows
 
 
-def remove_tag(ioc_id: int, tag: str | None = None, case: str | None = None) -> int:
-    """Delete a specific tag row. Returns the number of rows deleted."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        '''
-        DELETE FROM ioc_tags
-        WHERE ioc_id = ? AND tag IS ? AND case_name IS ?
-        ''',
-        (ioc_id, tag, case),
-    )
-    deleted = cursor.rowcount
-    conn.commit()
-    conn.close()
-    return deleted
 
 def add_or_update_ioc(value, ioc_type, tags=None):
     conn = get_db_connection()

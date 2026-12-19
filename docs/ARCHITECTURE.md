@@ -10,7 +10,7 @@ ShadowScope is a terminal-based IOC enrichment and risk-scoring tool. It accepts
 
 ```
             ┌──────────────┐
-   user ───▶│ ioc_tool.ui  │  (CLI / interactive menu)
+   user ───▶│ ioc_tool.ui  │  (CLI subcommands)
             │   cli.py     │
             └──────┬───────┘
                    │ value, ioc_type
@@ -27,7 +27,7 @@ ShadowScope is a terminal-based IOC enrichment and risk-scoring tool. It accepts
                    ▼  ▼           ▼           ▼           ▼          ▼
               modules.vt  abuseipdb   shodan_mod   ipqs    ipinfo_mod  whois_mod
               greynoise   urlhaus     threatfox    otx     urlscan     malwarebazaar
-              tor                                                      filescan_io / hybrid_analysis / joe_sandbox
+              tor
                    │
                    ▼
             ┌──────────────┐
@@ -86,8 +86,7 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | Path | Purpose |
 |------|---------|
 | `ioc_tool/main.py` | Entry point: loads `.env` (location from `core/paths.py`), forces UTF-8 stdio on Windows, hands off to `ui.cli.main()` |
-| `ioc_tool/ui/cli.py` | Interactive menu + arg-flag shortcuts (`-1/-2/-3`) |
-| `ioc_tool/ui/banner.py` | "Sniper Scope" ASCII art + colors |
+| `ioc_tool/ui/cli.py` | Argparse subcommands (`enrich`, `show`, `shodan`, `cases`, `history`, `diff`, `watch`, `cache`, `serve`, `supervise`); no arguments prints the list |
 | `ioc_tool/core/parser.py` | Detect IOC type from string |
 | `ioc_tool/core/related.py` | Related indicators for one cached IOC (same case / family / network / domain, hosts named in its data, shared tags). Reads SQLite only |
 | `ioc_tool/core/search.py` | Search over the local cache (indicators, verdicts, notes, cases, tags, indexed fields, raw source text) with structured filters. Reads SQLite only |
@@ -122,9 +121,6 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/modules/greynoise.py` | GreyNoise community classification — noise vs targeted |
 | `ioc_tool/modules/otx.py` | AlienVault OTX pulse lookup — community / threat-actor reports |
 | `ioc_tool/modules/urlscan.py` | URLscan.io historical scan search (IP / domain / URL — screenshots + verdicts) |
-| `ioc_tool/modules/filescan_io.py` | FileScan.IO file/URL submission |
-| `ioc_tool/modules/hybrid_analysis.py` | Hybrid Analysis sandbox (optional) |
-| `ioc_tool/modules/joe_sandbox.py` | Joe Sandbox Cloud (optional) |
 | `ioc_tool/modules/nvd.py` | NIST NVD CVE metadata (CVSS v3.1 base score + severity) |
 | `ioc_tool/modules/epss.py` | FIRST.org EPSS exploit-prediction probability + percentile |
 | `ioc_tool/modules/kev.py` | CISA KEV (Known Exploited Vulnerabilities) catalog membership |
@@ -146,14 +142,14 @@ The CLI subcommand `shadowscope serve` (handled in `ui/cli.py::handle_serve`) la
 
 ## Source coverage matrix
 
-| IOC type | VT | AbuseIPDB | Shodan | IPQS | IPinfo | Tor | WHOIS | URLhaus | ThreatFox | MalwareBazaar | GreyNoise | OTX | URLscan | Sandbox | NVD | EPSS | KEV |
-|----------|----|-----------|--------|------|--------|-----|-------|---------|-----------|---------------|-----------|-----|---------|---------|-----|------|-----|
-| IP       | ✅ | ✅        | ✅     | ✅   | ✅     | ✅  | —     | ✅      | ✅        | —             | ✅        | ✅  | ✅      | —       | —   | —    | —   |
-| Domain   | ✅ | —         | —      | —    | —      | —   | ✅    | ✅      | ✅        | —             | —         | ✅  | ✅      | —       | —   | —    | —   |
-| URL      | ✅ | —         | —      | —    | —      | —   | —     | ✅      | ✅        | —             | —         | ✅  | ✅      | ✅      | —   | —    | —   |
-| Hash     | ✅ | —         | —      | —    | —      | —   | —     | —       | ✅        | ✅            | —         | ✅  | —       | ✅      | —   | —    | —   |
-| File     | —  | —         | —      | —    | —      | —   | —     | —       | —         | —             | —         | —   | —       | ✅      | —   | —    | —   |
-| CVE      | —  | —         | —      | —    | —      | —   | —     | —       | —         | —             | —         | —   | —       | —       | ✅  | ✅   | ✅  |
+| IOC type | VT | AbuseIPDB | Shodan | IPQS | IPinfo | Tor | WHOIS | URLhaus | ThreatFox | MalwareBazaar | GreyNoise | OTX | URLscan | NVD | EPSS | KEV |
+|----------|----|-----------|--------|------|--------|-----|-------|---------|-----------|---------------|-----------|-----|---------|-----|------|-----|
+| IP       | ✅ | ✅        | ✅     | ✅   | ✅     | ✅  | —     | ✅      | ✅        | —             | ✅        | ✅  | ✅      | —   | —    | —   |
+| Domain   | ✅ | —         | —      | —    | —      | —   | ✅    | ✅      | ✅        | —             | —         | ✅  | ✅      | —   | —    | —   |
+| URL      | ✅ | —         | —      | —    | —      | —   | —     | ✅      | ✅        | —             | —         | ✅  | ✅      | —   | —    | —   |
+| Hash     | ✅ | —         | —      | —    | —      | —   | —     | —       | ✅        | ✅            | —         | ✅  | —       | —   | —    | —   |
+| File     | —  | —         | —      | —    | —      | —   | —     | —       | —         | —             | —         | —   | —       | —   | —    | —   |
+| CVE      | —  | —         | —      | —    | —      | —   | —     | —       | —         | —             | —         | —   | —       | ✅  | ✅   | ✅  |
 
 ## Risk-scoring algorithm
 

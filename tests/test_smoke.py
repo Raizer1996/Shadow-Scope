@@ -51,17 +51,14 @@ def test_imports():
     from ioc_tool.core import database, enrich, parser  # noqa: F401
     from ioc_tool.modules import (  # noqa: F401
         abuseipdb,
-        filescan_io,
-        hybrid_analysis,
         ip_quality_score,
         ipinfo_mod,
-        joe_sandbox,
         shodan_mod,
         tor,
         vt,
         whois_mod,
     )
-    from ioc_tool.ui import banner, cli  # noqa: F401
+    from ioc_tool.ui import cli  # noqa: F401
 
 
 def test_vt_score_zero_when_empty():
@@ -92,16 +89,15 @@ def test_whois_score_unknown_age():
 
 
 def test_cli_parser_builds_with_all_subcommands():
-    """The argparse parser exposes the four expected subcommands."""
+    """The argparse parser exposes exactly the expected subcommands."""
     parser = cli.build_parser()
     # subparsers action is registered as 'command' dest
     subparsers_action = next(
         a for a in parser._actions if getattr(a, 'dest', None) == 'command'
     )
     assert set(subparsers_action.choices.keys()) == {
-        'enrich', 'analyze', 'shodan', 'show', 'serve', 'supervise',
-        'tag', 'cases', 'watch', 'history', 'diff', 'workspaces',
-        'cache',
+        'enrich', 'shodan', 'show', 'serve', 'supervise',
+        'cases', 'watch', 'history', 'diff', 'cache',
     }
 
 

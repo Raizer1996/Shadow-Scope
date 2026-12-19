@@ -85,6 +85,32 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
   newer API for hours. `/static/*` is now served `no-cache`: the browser
   asks before reusing a file, and an unchanged file costs one `304`.
 
+### Removed
+
+- **`analyze` and the three sandbox upload modules** (FileScan.IO,
+  Hybrid Analysis, Joe Sandbox). It was the one command that sent a file
+  off the machine, and it had no tests. Hash the file and enrich the
+  hash instead (the dashboard's HASH FILE does it locally). The keys
+  `FILE_SCAN_IO`, `HYBRID_ANALYSIS_API_KEY` and
+  `JOE_SANDBOX_CLOUD_API_KEY` are no longer read; `/sources` no longer
+  lists them.
+- **`tag` command.** Cases, notes and verdicts replaced it. Cases are
+  assigned in the dashboard or with the MCP `assign_case` tool; the CLI
+  keeps `cases` for reading them. Stored tags and cases are untouched.
+- **Named workspaces** (`workspaces`, `--workspace`,
+  `SHADOWSCOPE_WORKSPACE`). For a separate database point
+  `SHADOWSCOPE_HOME` at its own folder. If `SHADOWSCOPE_WORKSPACE` is
+  still set, the CLI and the MCP server stop with a message that names
+  the old `ioc-<name>.db` file rather than quietly using the default
+  database. No workspace file is deleted.
+- **Interactive menu and start-up banner.** `shadowscope` with no
+  arguments prints the command list. The banner slept about two seconds
+  and opened a connection to a public DNS server before every command;
+  commands now start without either.
+- **LIVE ticker** in the dashboard, and 137 style rules that no script
+  used any more (old hero split, score block, watch feed, map panel,
+  timeline zones).
+
 ### Changed
 
 - **Indicator page: the answer is on the first screen.** One IP used to

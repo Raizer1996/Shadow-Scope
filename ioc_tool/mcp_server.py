@@ -544,9 +544,10 @@ def _bootstrap() -> None:
     for problem in envfile.load():
         print(f"shadowscope-mcp: {problem}", file=sys.stderr)
     paths.ensure_data_dir()
-    workspace = os.getenv("SHADOWSCOPE_WORKSPACE")
-    if workspace:
-        database.set_workspace(workspace)
+    refusal = database.removed_workspace_problem()
+    if refusal:
+        print(f"shadowscope-mcp: {refusal}", file=sys.stderr)
+        sys.exit(2)
     database.init_db()
 
 

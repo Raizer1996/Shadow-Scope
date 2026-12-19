@@ -31,13 +31,9 @@ from ..core import (
 )
 from ..modules import (
     abuseipdb,  # noqa: F401  (imported for side-effect parity with previous CLI)
-    filescan_io,
-    hybrid_analysis,
-    joe_sandbox,
     shodan_mod,
     vt,  # noqa: F401
 )
-from . import banner
 
 console = Console()
 # Separate console pinned to stderr — used when stdout must stay parse-clean
@@ -75,10 +71,6 @@ def check_config(quiet: bool = False) -> None:
         missing.append("VT_API_KEY (VirusTotal)")
     if not os.getenv('ABUSEIPDB_API_KEY'):
         missing.append("ABUSEIPDB_API_KEY (AbuseIPDB)")
-    if not os.getenv('HYBRID_ANALYSIS_API_KEY'):
-        missing.append("HYBRID_ANALYSIS_API_KEY (Hybrid Analysis)")
-    if not os.getenv('JOE_SANDBOX_CLOUD_API_KEY'):
-        missing.append("JOE_SANDBOX_CLOUD_API_KEY (Joe Sandbox)")
     if not os.getenv('SHODAN_API_KEY'):
         missing.append("SHODAN_API_KEY (Shodan)")
 
@@ -1013,158 +1005,6 @@ def handle_show(args: argparse.Namespace) -> None:
             )
 
 
-def handle_analyze(
-    args: argparse.Namespace | None = None,
-    target: str | None = None,
-    input_type: str | None = None,
-    provider: str = "4",
-) -> None:
-    """Sandbox analyze a file or URL across one or more providers.
-
-    Called either with an argparse Namespace (subcommand path) or with
-    keyword arguments (interactive-mode path). Auto-detects file vs URL
-    via ``os.path.exists`` when invoked from the CLI.
-    """
-    if args is not None:
-        target = args.target
-        input_type = "file" if os.path.exists(target) else "url"
-        provider = "4"  # CLI invocation defaults to running every available provider
-
-    console.print("[bold cyan]File/URL Analysis[/bold cyan]")
-
-    # Interactive fallback: ask for input type if still missing
-    if not input_type:
-        input_type = Prompt.ask("Choose input type", choices=["file", "url", "back"], default="file")
-        if input_type == "back":
-            return
-
-    if not target:
-        target = Prompt.ask("Enter file path") if input_type == "file" else Prompt.ask("Enter URL")
-
-    if input_type == "file" and not os.path.exists(target):
-        console.print("[red]File not found[/red]")
-        return
-
-    # Resolve provider selection
-    providers: list[str] = []
-    if provider == "4":
-        providers = ["hybrid", "joe", "filescan"]
-    elif provider == "1":
-        providers = ["hybrid"]
-    elif provider == "2":
-        providers = ["joe"]
-    elif provider == "3":
-        providers = ["filescan"]
-    else:
-        console.print("\n[bold cyan]Select Analysis Provider:[/bold cyan]")
-        console.print("1. Hybrid Analysis")
-        console.print("2. Joe Sandbox")
-        console.print("3. FileScan.IO")
-        console.print("4. All")
-
-        choice = Prompt.ask("Enter choice", choices=["1", "2", "3", "4"], default="4")
-        if choice == "1":
-            providers = ["hybrid"]
-        elif choice == "2":
-            providers = ["joe"]
-        elif choice == "3":
-            providers = ["filescan"]
-        else:
-            providers = ["hybrid", "joe", "filescan"]
-
-    for prov in providers:
-        if prov == "hybrid":
-            title = "Hybrid Analysis Results"
-            func_file = hybrid_analysis.submit_file
-            func_url = hybrid_analysis.submit_url
-            style = "cyan"
-        elif prov == "joe":
-            title = "Joe Sandbox Results"
-            func_file = joe_sandbox.submit_file
-            func_url = joe_sandbox.submit_url
-            style = "magenta"
-        else:  # filescan
-            title = "FileScan.IO Results"
-            func_file = filescan_io.submit_file
-            func_url = filescan_io.submit_url
-            style = "green"
-
-        console.print(f"\n[bold {style}]--- Running {title} ---[/bold {style}]")
-
-        with console.status(f"[bold {style}]Submitting to {title}...[/bold {style}]"):
-            res = func_file(target) if input_type == "file" else func_url(target)
-
-        if "error" in res:
-            console.print(f"[red]Error: {res['error']}[/red]")
-        else:
-            console.print(Panel(str(res), title=title, border_style=style))
-
-
-def handle_tag(args: argparse.Namespace) -> None:
-    """Attach / remove / list tags on an IOC.
-
-    Three modes:
-
-    * ``--list`` (or any invocation with no --tag/--case/--remove):
-      print every tag row attached to ``ioc``.
-    * ``--remove`` with ``--tag``/``--case``: delete the matching row.
-    * default: insert (or upsert if ``--note`` differs) a tag row.
-    """
-    if not getattr(args, 'ioc', None):
-        console.print("[yellow]Usage: shadowscope tag <ioc> [--tag X] [--case Y] [--note Z] [--list|--remove][/yellow]")
-        return
-
-    database.init_db()
-    ioc_id = database.get_ioc_id(args.ioc)
-    if ioc_id is None:
-        # Auto-create the IOC row so analysts can pre-tag before enriching.
-        ioc_type = parser.detect_type(args.ioc)
-        if ioc_type == 'unknown':
-            console.print(f"[red]Cannot tag — unable to detect IOC type for {args.ioc}[/red]")
-            return
-        ioc_id = database.add_or_update_ioc(args.ioc, ioc_type)
-
-    if args.list or (not args.tag and not args.case and not args.remove):
-        rows = database.get_tags_for_ioc(ioc_id)
-        if not rows:
-            console.print(f"[dim]No tags attached to {args.ioc}[/dim]")
-            return
-        from rich.table import Table
-        t = Table(title=f"Tags for {args.ioc}")
-        t.add_column("Tag")
-        t.add_column("Case")
-        t.add_column("Note")
-        t.add_column("Created")
-        for row in rows:
-            t.add_row(
-                row.get('tag') or '',
-                row.get('case_name') or '',
-                row.get('note') or '',
-                str(row.get('created') or ''),
-            )
-        console.print(t)
-        return
-
-    if args.remove:
-        deleted = database.remove_tag(ioc_id, args.tag, args.case)
-        if deleted:
-            console.print(f"[green]Removed {deleted} tag row(s) from {args.ioc}[/green]")
-        else:
-            console.print(f"[yellow]No matching tag row found on {args.ioc}[/yellow]")
-        return
-
-    if not args.tag and not args.case:
-        console.print("[yellow]Pass at least --tag or --case to attach a label[/yellow]")
-        return
-    database.tag_ioc(ioc_id, tag=args.tag, case=args.case, note=args.note)
-    parts = []
-    if args.tag:
-        parts.append(f"tag={args.tag}")
-    if args.case:
-        parts.append(f"case={args.case}")
-    console.print(f"[green]Attached {', '.join(parts)} to {args.ioc}[/green]")
-
-
 def handle_cases(args: argparse.Namespace) -> None:
     """List all cases, or list IOCs in a single case via ``--case <name>``."""
     database.init_db()
@@ -1320,43 +1160,6 @@ def handle_diff(args: argparse.Namespace) -> None:
         else:
             delta_str = "—"
         t.add_row(source, sa_str, sb_str, delta_str)
-    console.print(t)
-
-
-def handle_workspaces(args: argparse.Namespace) -> None:
-    """List every workspace DB on disk, with row counts + sizes.
-
-    The currently-active workspace is marked with an arrow — useful when
-    analysts forget which `--workspace` they're operating on.
-    """
-    rows = database.list_workspaces()
-    if not rows:
-        console.print("[dim]No workspaces yet — run `shadowscope enrich ...` to create the default.[/dim]")
-        return
-
-    active_path = database.DB_PATH
-    from rich.table import Table
-    t = Table(title="ShadowScope workspaces")
-    t.add_column("Active")
-    t.add_column("Name")
-    t.add_column("IOCs", justify="right")
-    t.add_column("Size (KB)", justify="right")
-    t.add_column("Path")
-    for row in rows:
-        # Count IOCs without disrupting the active DB pointer.
-        path = row['path']
-        count = 0
-        try:
-            import sqlite3 as _sql
-            with _sql.connect(path) as _c:
-                cur = _c.cursor()
-                cur.execute("SELECT COUNT(*) FROM iocs")
-                count = int(cur.fetchone()[0])
-        except Exception:
-            count = 0
-        active = "▸" if path == active_path else ""
-        size_kb = max(1, row['size'] // 1024)
-        t.add_row(active, row['name'], str(count), str(size_kb), path)
     console.print(t)
 
 
@@ -1617,19 +1420,10 @@ def handle_serve(args: argparse.Namespace) -> None:
         uvicorn.run(app, host=args.host, port=args.port)
 
 
-def handle_shodan(
-    args: argparse.Namespace | None = None,
-    target: str | None = None,
-) -> None:
-    """Shodan-only host lookup. Accepts an argparse Namespace or a bare target string."""
-    if args is not None:
-        target = args.target
-
-    console.print("[bold cyan]Shadow OSINT (Shodan)[/bold cyan]")
-    if not target:
-        target = Prompt.ask("Enter Target IP")
-
-    with console.status("[bold green]Scanning Shadow Realm...[/bold green]"):
+def handle_shodan(args: argparse.Namespace) -> None:
+    """Shodan-only host lookup for one IP."""
+    target = args.target
+    with console.status(f"[bold green]Asking Shodan about {target}...[/bold green]"):
         res = shodan_mod.host_search(target)
 
     if "error" in res:
@@ -1685,41 +1479,6 @@ def handle_shodan(
 
 
 # ---------------------------------------------------------------------------
-# Interactive mode
-# ---------------------------------------------------------------------------
-
-
-def interactive_mode() -> None:
-    while True:
-        console.print("\n[bold cyan]Select Mode:[/bold cyan]")
-        console.print("1. IOC Checker (Enrichment)")
-        console.print("2. File/Link Analysis (Multi-Sandbox)")
-        console.print("3. Shadow OSINT (Shodan)")
-        console.print("4. Exit")
-
-        choice = Prompt.ask("Enter choice", choices=["1", "2", "3", "4"])
-
-        if choice == "1":
-            target = Prompt.ask("Enter IOC (or path to file)")
-            if os.path.exists(target):
-                console.print(f"[dim]Detected file: {target}[/dim]")
-                ns = argparse.Namespace(ioc=None, file=target)
-            else:
-                ns = argparse.Namespace(ioc=target, file=None)
-            handle_enrich(ns)
-
-        elif choice == "2":
-            handle_analyze()
-
-        elif choice == "3":
-            handle_shodan()
-
-        elif choice == "4":
-            console.print("[bold green]Closing Secure Uplink...[/bold green]")
-            break
-
-
-# ---------------------------------------------------------------------------
 # Argparse plumbing
 # ---------------------------------------------------------------------------
 
@@ -1762,11 +1521,11 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the top-level argparse parser with all subcommands.
 
     Factored out so tests can exercise parser construction and --help
-    without touching the rest of the CLI surface (banner, DB init, etc.).
+    without touching the rest of the CLI surface (DB init, etc.).
     """
     parser_arg = argparse.ArgumentParser(
         prog="shadowscope",
-        description="ShadowScope — terminal IOC enrichment & sandbox CLI",
+        description="ShadowScope — IOC enrichment from the terminal",
     )
     parser_arg.add_argument(
         '--defang',
@@ -1779,12 +1538,6 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=False,
         help='Append an LLM-generated natural-language verdict (requires local Ollama)',
-    )
-    parser_arg.add_argument(
-        '--workspace',
-        default=os.getenv('SHADOWSCOPE_WORKSPACE') or None,
-        help='Switch the active SQLite DB (per-project cache + tags + history). '
-             'Falls back to $SHADOWSCOPE_WORKSPACE; unset = the default DB.',
     )
     parser_arg.add_argument(
         '--no-cache',
@@ -1904,16 +1657,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    # analyze
-    p_analyze = subparsers.add_parser(
-        'analyze',
-        help='Submit a file or URL to sandbox providers (auto-detects)',
-    )
-    p_analyze.add_argument(
-        'target',
-        help='File path or URL to analyze',
-    )
-
     # shodan
     p_shodan = subparsers.add_parser(
         'shodan',
@@ -1938,34 +1681,6 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         default=argparse.SUPPRESS,
         help='Append an LLM-generated natural-language verdict (requires local Ollama)',
-    )
-
-    # tag — attach a tag and/or case to an IOC; with no flags, list tags
-    p_tag = subparsers.add_parser(
-        'tag',
-        help='Attach a tag / case / note to an IOC, or list existing tags',
-    )
-    p_tag.add_argument('ioc', nargs='?', default=None, help='IOC value to tag')
-    p_tag.add_argument('--tag', default=None, help='Free-form tag (e.g. phishing, lazarus)')
-    p_tag.add_argument('--case', default=None, help='Case / campaign name (e.g. campaign-x)')
-    p_tag.add_argument('--note', default=None, help='Free-form note to attach with the tag')
-    p_tag.add_argument(
-        '--remove',
-        action='store_true',
-        default=False,
-        help='Remove the matching tag row (use with --tag and/or --case)',
-    )
-    p_tag.add_argument(
-        '--list',
-        action='store_true',
-        default=False,
-        help='List tags attached to the given IOC',
-    )
-
-    # workspaces — list every per-project SQLite DB on disk
-    subparsers.add_parser(
-        'workspaces',
-        help='List every workspace DB on disk (file path, IOC count, size)',
     )
 
     # cache — inspect / prune / clear the enrichment cache for the active
@@ -2143,48 +1858,33 @@ def _read_text_lines(file_path: str) -> list[str]:
 
 
 def main() -> None:
-    # No args -> interactive mode (banner + menu).
-    if len(sys.argv) == 1:
-        if not banner.show():
-            pass
-        database.init_db()
-        check_config()
-        try:
-            interactive_mode()
-        except KeyboardInterrupt:
-            print("\n\n[!] ShadowScope connection terminated by user.")
-            sys.exit(0)
-        return
-
     parser_arg = build_parser()
     args = parser_arg.parse_args()
 
+    # No command (including no arguments at all): say what there is.
     if args.command is None:
         parser_arg.print_help()
         return
 
-    # Switch the active DB file BEFORE anything else (banner, init_db,
-    # check_config). All downstream code reads database.DB_PATH at use
-    # time, so this single mutation is enough to route every operation
-    # — cache, tags, watch, history — at the chosen workspace.
-    database.set_workspace(getattr(args, 'workspace', None))
+    # Named workspaces are gone. Someone who still sets the variable must
+    # not be switched to the default database without being told.
+    problem = database.removed_workspace_problem()
+    if problem:
+        err_console.print(f"[red]{problem}[/red]")
+        sys.exit(2)
 
     # When the user wants machine-readable output, stdout is reserved
-    # for the payload. Skip the banner entirely and send the missing-
-    # keys warning to stderr so JSON/CSV pipes stay parse-clean.
+    # for the payload: the missing-keys warning goes to stderr so
+    # JSON/CSV pipes stay parse-clean.
     machine_readable = bool(
         getattr(args, 'json', False) or getattr(args, 'csv', False)
     )
 
-    if not machine_readable and not banner.show():
-        pass
     database.init_db()
     check_config(quiet=machine_readable)
 
     if args.command == 'enrich':
         handle_enrich(args)
-    elif args.command == 'analyze':
-        handle_analyze(args)
     elif args.command == 'shodan':
         handle_shodan(args)
     elif args.command == 'show':
@@ -2197,8 +1897,6 @@ def main() -> None:
         sys.exit(supervisor.supervise(
             args.host, args.port, update_hours=args.update_hours, source=args.source, extras=args.extras,
         ))
-    elif args.command == 'tag':
-        handle_tag(args)
     elif args.command == 'cases':
         handle_cases(args)
     elif args.command == 'watch':
@@ -2207,8 +1905,6 @@ def main() -> None:
         handle_history(args)
     elif args.command == 'diff':
         handle_diff(args)
-    elif args.command == 'workspaces':
-        handle_workspaces(args)
     elif args.command == 'cache':
         handle_cache(args)
     else:
