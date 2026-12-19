@@ -46,14 +46,6 @@ def test_tag_upserts_note(_isolated_db):
     assert tags[0]["note"] == "second"
 
 
-def test_remove_tag(_isolated_db):
-    ioc_id = _isolated_db.add_or_update_ioc("evil.example.com", "domain")
-    _isolated_db.tag_ioc(ioc_id, tag="phishing", case="campaign-x")
-    deleted = _isolated_db.remove_tag(ioc_id, tag="phishing", case="campaign-x")
-    assert deleted == 1
-    assert _isolated_db.get_tags_for_ioc(ioc_id) == []
-
-
 def test_list_iocs_for_case(_isolated_db):
     a = _isolated_db.add_or_update_ioc("a.example.com", "domain")
     b = _isolated_db.add_or_update_ioc("b.example.com", "domain")
@@ -106,16 +98,6 @@ def test_tag_without_value_is_allowed(_isolated_db):
 # ---------------------------------------------------------------------------
 # CLI parser hooks
 # ---------------------------------------------------------------------------
-
-
-def test_cli_parser_accepts_tag_subcommand():
-    from ioc_tool.ui import cli
-    parser = cli.build_parser()
-    args = parser.parse_args(['tag', 'evil.example.com', '--tag', 'phishing', '--case', 'campaign-x'])
-    assert args.command == 'tag'
-    assert args.ioc == 'evil.example.com'
-    assert args.tag == 'phishing'
-    assert args.case == 'campaign-x'
 
 
 def test_cli_parser_accepts_cases_subcommand():

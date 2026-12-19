@@ -45,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .. import __version__
-from ..core import classify, database, enrich, extractor, output, parser, userlists
+from ..core import classify, database, enrich, extractor, feeds, output, parser, userlists
 from ..core import defang as defang_mod
 from ..core import llm as llm_mod
 from ..core import score as score_mod
@@ -213,7 +213,7 @@ async def _attach_summaries(results: list[dict[str, Any]]) -> list[dict[str, Any
     return enriched
 
 
-async def _enrich_one(ioc: str) -> dict[str, Any]:
+async def _enrich_one(ioc: str, *, deep: bool = False) -> dict[str, Any]:
     """Refang → detect type → run async enrichment. Raises HTTPException on unknown type."""
     refanged = defang_mod.refang(ioc)
     ioc_type = parser.detect_type(refanged)
@@ -223,6 +223,8 @@ async def _enrich_one(ioc: str) -> dict[str, Any]:
             detail=f"Unable to detect IOC type for value: {ioc!r}. "
                    "Supported types: ip, domain, url, hash, cve, asn, email.",
         )
+    if deep:
+        return await enrich.enrich_ioc_async(refanged, ioc_type, deep=True)
     return await enrich.enrich_ioc_async(refanged, ioc_type)
 
 
@@ -276,9 +278,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+class _RevalidatedStatic(StaticFiles):
+    """Static files the browser must check before reusing.
+
+    Without a ``Cache-Control`` header a browser guesses how long a file
+    stays fresh from its age, and after an update the dashboard ran old
+    scripts against the new API for hours. ``no-cache`` still lets the
+    browser keep its copy; it asks first, and an unchanged file costs one
+    ``304`` (the ETag / Last-Modified check is already there).
+    """
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 # Mount the dashboard static assets at /static so CSS/JS resolve with stable
 # absolute paths regardless of where the UI is reached from.
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/static", _RevalidatedStatic(directory=STATIC_DIR), name="static")
 
 
 @app.on_event("startup")
@@ -291,6 +309,8 @@ async def _attach_eventbus() -> None:
     request lifecycle.
     """
     eventbus.attach(asyncio.get_running_loop())
+    # Keeps the offline feeds fresh while the server runs (auto mode, key set).
+    feeds.start_background_refresh()
 
 
 @app.on_event("shutdown")
@@ -575,6 +595,8 @@ def _to_ui_shape(result: dict[str, Any], prev_score: int | None) -> dict[str, An
         "modules": modules_ui,
         "degraded": bool(result.get("degraded")),
         "unavailable": result.get("unavailable") or {},
+        # Scarce sources not asked, to save quota (source tiers).
+        "held": result.get("held") or {},
     }
     # Derived from the module set, so a result rebuilt from the cache (which
     # carries neither field) reads the same as a fresh one.
@@ -599,6 +621,10 @@ def _to_ui_shape(result: dict[str, Any], prev_score: int | None) -> dict[str, An
             shaped["degraded"] = bool(stored)
             shaped["unavailable"] = stored
             shaped["agreement"]["sources_unavailable"] = len(stored)
+        if "held" not in result and not result.get("allowlisted"):
+            # Rebuilt from the cache: what the latest run left out. An
+            # allowlisted indicator was not looked up at all.
+            shaped["held"] = database.get_last_held(ioc_id)
         listed = userlists.match(ioc, ioc_type)
         shaped["listed"] = (
             {"id": listed["id"], "list": listed["list"], "pattern": listed["pattern"], "note": listed["note"]}
@@ -849,6 +875,11 @@ def ui_sources() -> dict[str, Any]:
     env_warnings = envfile.warnings()
     return {
         "env_warnings": env_warnings,
+        # Local copies of the abuse.ch dumps: present, row count, age.
+        "feeds": {"mode": feeds.mode(), "items": feeds.status()},
+        # Can the local model write a summary (server up, model installed)?
+        # The dashboard hides its summary checkbox when it cannot.
+        "llm": llm_mod.state(),
         "sources": sources,
         "total": len(sources),
         "ok": sum(1 for s in sources if s["status"] in ("ok", "local")),
@@ -863,6 +894,7 @@ async def ui_enrich(
     defang: bool = Query(False, description="Defang the returned ioc field"),
     summary: bool = Query(False, description="Attach llm_summary via local Ollama"),
     no_cache: bool = Query(False, description="Bypass the SQLite cache"),
+    deep: bool = Query(False, description="Ask the scarce sources too (VirusTotal, Censys)"),
 ) -> dict[str, Any]:
     """Enrich + reshape for the brutalist dashboard.
 
@@ -893,7 +925,9 @@ async def ui_enrich(
         if row and row[0] is not None:
             prev_score = int(row[0])
 
-    result = await enrich.enrich_ioc_async(refanged, ioc_type, no_cache=no_cache)
+    result = await enrich.enrich_ioc_async(
+        refanged, ioc_type, no_cache=no_cache, **({"deep": True} if deep else {}),
+    )
     if defang:
         result = _apply_output_defang(result, True)
     if summary:
@@ -913,6 +947,7 @@ async def ui_enrich_stream(
     ioc: str = Query(..., description="IOC value (auto-detected, refanged)"),
     defang: bool = Query(False, description="Defang the ioc field on the final event"),
     no_cache: bool = Query(False, description="Bypass the SQLite cache"),
+    deep: bool = Query(False, description="Ask the scarce sources too (VirusTotal, Censys)"),
 ) -> StreamingResponse:
     """Stream per-source enrichment events as Server-Sent Events.
 
@@ -957,7 +992,9 @@ async def ui_enrich_stream(
 
     async def _gen():
         try:
-            agen = enrich.enrich_ioc_stream(refanged, ioc_type, no_cache=no_cache)
+            agen = enrich.enrich_ioc_stream(
+                refanged, ioc_type, no_cache=no_cache, **({"deep": True} if deep else {}),
+            )
             async for ev in agen:
                 kind = ev.get("event")
                 if kind == "final":
@@ -1036,6 +1073,39 @@ async def ui_extract(payload: UiExtractRequest) -> dict[str, Any]:
     }
 
 
+def _cached_ui_record(row: dict[str, Any]) -> dict[str, Any] | None:
+    """One stored indicator in the dashboard's shape, rebuilt from the cache.
+
+    ``row`` is an iocs row (``id, value, type, last_seen, last_score``). No
+    provider is called. None when every enrichment of the row was pruned:
+    a record with no modules has nothing to show and breaks the panels.
+
+    ``enriched_at`` is the row's ``last_seen``, so the "enriched Xm ago"
+    chip shows the real cache age and not the page load.
+    """
+    modules, scores = _build_modules_from_cache(row["id"])
+    if not modules:
+        return None
+    result = {
+        "ioc": row["value"],
+        "type": row["type"],
+        "modules": modules,
+        "final_score": _cached_final(modules, scores),
+    }
+    last_score = row.get("last_score")
+    prev_score = int(last_score) if last_score is not None else None
+    shaped = _to_ui_shape(result, prev_score)
+    last_seen = row.get("last_seen")
+    if last_seen:
+        # Stored as "YYYY-MM-DD HH:MM:SS[.ffffff]": to ISO-8601 with "T" and
+        # a trailing "Z", which the dashboard parses like a live record's.
+        iso = str(last_seen).replace(" ", "T")
+        if "." in iso:
+            iso = iso.split(".", 1)[0]
+        shaped["enriched_at"] = iso + "Z"
+    return shaped
+
+
 @app.get("/api/ui/recent", dependencies=[Depends(require_token)])
 def ui_recent(
     limit: int = Query(8, ge=1, le=500, description="Max rows to return"),
@@ -1055,32 +1125,30 @@ def ui_recent(
     rows = database.get_recent_iocs(limit)
     out: list[dict[str, Any]] = []
     for row in rows:
-        modules, scores = _build_modules_from_cache(row["id"])
-        if not modules:
-            # Defensive: iocs row exists but every enrichment was pruned.
-            # Skip rather than emit a record with no signal — the strip
-            # pill would render with empty modules and break panels.
-            continue
-        result = {
-            "ioc": row["value"],
-            "type": row["type"],
-            "modules": modules,
-            "final_score": _cached_final(modules, scores),
-        }
-        last_score = row.get("last_score")
-        prev_score = int(last_score) if last_score is not None else None
-        shaped = _to_ui_shape(result, prev_score)
-        last_seen = row.get("last_seen")
-        if last_seen:
-            # Persisted as "YYYY-MM-DD HH:MM:SS[.ffffff]" — normalise to
-            # ISO-8601 with 'T' and a trailing 'Z' so the dashboard's
-            # Relative component parses it the same way as live records.
-            iso = str(last_seen).replace(" ", "T")
-            if "." in iso:
-                iso = iso.split(".", 1)[0]
-            shaped["enriched_at"] = iso + "Z"
-        out.append(shaped)
+        shaped = _cached_ui_record(row)
+        if shaped is not None:
+            out.append(shaped)
     return out
+
+
+@app.get("/api/ui/cached", dependencies=[Depends(require_token)])
+def ui_cached(
+    ioc: str = Query(..., min_length=1, max_length=2048, description="Indicator to read from the local cache (defanged is fine)"),
+) -> dict[str, Any]:
+    """One indicator from the local cache, in the dashboard's shape.
+
+    Backs the dashboard's deep link (``/ui#ioc=<value>``). It reads the
+    local database and nothing else: an indicator that was never looked
+    up is a 404, never a lookup. A link can be opened by anything (another
+    program, a page in the browser), so it must not be able to send an
+    indicator to a provider or spend quota.
+    """
+    database.init_db()
+    row = database.get_ioc_row(defang_mod.refang(ioc.strip()))
+    shaped = _cached_ui_record(row) if row else None
+    if shaped is None:
+        raise HTTPException(status_code=404, detail="not in the local cache")
+    return shaped
 
 
 @app.get("/api/ui/pivot", dependencies=[Depends(require_token)])
@@ -1115,25 +1183,9 @@ def ui_pivot(
     )
     out: list[dict[str, Any]] = []
     for row in rows:
-        modules, scores = _build_modules_from_cache(row["id"])
-        if not modules:
-            continue
-        result = {
-            "ioc": row["value"],
-            "type": row["type"],
-            "modules": modules,
-            "final_score": _cached_final(modules, scores),
-        }
-        last_score = row.get("last_score")
-        prev_score = int(last_score) if last_score is not None else None
-        shaped = _to_ui_shape(result, prev_score)
-        last_seen = row.get("last_seen")
-        if last_seen:
-            iso = str(last_seen).replace(" ", "T")
-            if "." in iso:
-                iso = iso.split(".", 1)[0]
-            shaped["enriched_at"] = iso + "Z"
-        out.append(shaped)
+        shaped = _cached_ui_record(row)
+        if shaped is not None:
+            out.append(shaped)
     return out
 
 
@@ -1367,6 +1419,20 @@ def _require_ioc_id(raw: str) -> tuple[int, str]:
     return ioc_id, value
 
 
+@app.delete("/api/ui/ioc", dependencies=[Depends(require_token)])
+def ui_ioc_delete(ioc: str = Query(..., min_length=1, description="Stored indicator to remove")) -> dict[str, Any]:
+    """Remove one indicator and everything stored about it. Cannot be undone.
+
+    Source answers, notes, case membership, score history, the watch entry
+    and the verdict go with it. Block/allow list entries stay.
+    """
+    _, value = _require_ioc_id(ioc)
+    removed = database.delete_ioc(value)
+    if removed is None:
+        raise HTTPException(status_code=404, detail=f"IOC {value!r} not found in cache")
+    return {"ioc": value, "deleted": True, "removed": removed}
+
+
 @app.get("/api/ui/related", dependencies=[Depends(require_token)])
 def ui_related(
     ioc: str = Query(..., min_length=1, description="Cached IOC to find relatives of"),
@@ -1407,12 +1473,12 @@ def ui_timeline(
 _SEARCH_VERDICTS = {"any", "none", *database.VERDICTS}
 # Keys a saved filter may carry — the Search tab's own state, nothing else.
 _FILTER_KEYS = ("q", "type", "min_score", "max_score", "verdict", "case",
-                "watched", "has_notes", "since_days", "deep", "sort")
+                "watched", "has_notes", "since_days", "min_change", "deep", "sort")
 
 
 @app.get("/api/ui/search", dependencies=[Depends(require_token)])
 def ui_search(
-    q: str | None = Query(None, max_length=500, description="Free text; every word must match somewhere"),
+    q: str | None = Query(None, max_length=500, description="Free text; every word must match somewhere, as a whole word (a * at an end lifts that)"),
     type: str | None = Query(None, max_length=80, description="Comma-separated IOC types"),
     min_score: int | None = Query(None, ge=0, le=100),
     max_score: int | None = Query(None, ge=0, le=100),
@@ -1421,7 +1487,8 @@ def ui_search(
     watched: bool | None = Query(None),
     has_notes: bool | None = Query(None),
     since_days: int | None = Query(None, ge=1, le=3650, description="Seen within the last N days"),
-    deep: bool = Query(True, description="Also scan the raw text of cached source answers"),
+    min_change: int | None = Query(None, ge=1, le=100, description="Score moved by at least this much at its last step"),
+    deep: bool = Query(False, description="Also scan the raw text of cached source answers"),
     sort: str = Query("score"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -1440,7 +1507,7 @@ def ui_search(
     database.init_db()
     return search_mod.search(
         q, types=types, min_score=min_score, max_score=max_score, verdict=verdict, case=case,
-        watched=watched, has_notes=has_notes, since_days=since_days, deep=deep,
+        watched=watched, has_notes=has_notes, since_days=since_days, min_change=min_change, deep=deep,
         sort=sort, limit=limit, offset=offset,
     )
 
@@ -1616,6 +1683,21 @@ class ListEntryRequest(BaseModel):
     list: str = Field(..., pattern="^(block|allow)$")
     pattern: str = Field(..., min_length=1, max_length=2100, description="IP, CIDR, domain, URL, hash, CVE or ASN")
     note: str | None = Field(None, max_length=300)
+
+
+@app.get("/api/ui/tabs", dependencies=[Depends(require_token)])
+def ui_tabs() -> dict[str, int]:
+    """How many entries the optional tabs hold: watchlist, cases, block/allow lists.
+
+    The dashboard keeps a tab out of the strip while its count is 0 (it stays
+    reachable from "+ MORE" and by its shortcut). Local reads only.
+    """
+    database.init_db()
+    return {
+        "watch": len(database.watch_list()),
+        "cases": len(ui_cases()),
+        "lists": len(userlists.entries()),
+    }
 
 
 @app.get("/api/ui/lists", dependencies=[Depends(require_token)])
@@ -1830,7 +1912,8 @@ async def ui_watch_check() -> dict[str, Any]:
     for row in rows:
         previous = row["checked_score"] if row["checked_score"] is not None else row["score"]
         try:
-            result = await enrich.enrich_ioc_async(row["value"], row["type"], no_cache=True)
+            # A re-check compares scores over time: ask every source.
+            result = await enrich.enrich_ioc_async(row["value"], row["type"], no_cache=True, deep=True)
         except Exception:  # never let one indicator abort the run
             degraded.append({"ioc": row["value"], "unavailable": {"enrich": "exception"}})
             continue
@@ -1857,9 +1940,10 @@ async def enrich_single(
         False,
         description="Attach an llm_summary field via local Ollama (optional)",
     ),
+    deep: bool = Query(False, description="Ask the scarce sources too (VirusTotal, Censys)"),
 ) -> dict[str, Any]:
     """Enrich a single IOC. Type is auto-detected and defanged input is refanged."""
-    result = await _enrich_one(ioc)
+    result = await _enrich_one(ioc, deep=deep)
     result = _apply_output_defang(result, defang)
     if summary:
         verdict = await asyncio.to_thread(llm_mod.summarize, result)
@@ -2078,9 +2162,6 @@ def list_sources() -> dict[str, bool]:
         "greynoise": bool(os.getenv("GREYNOISE_API_KEY")),
         "otx": bool(os.getenv("OTX_API_KEY")),
         "urlscan": bool(os.getenv("URLSCAN_API_KEY")),
-        "hybrid_analysis": bool(os.getenv("HYBRID_ANALYSIS_API_KEY")),
-        "joe_sandbox": bool(os.getenv("JOE_SANDBOX_CLOUD_API_KEY")),
-        "filescan_io": bool(os.getenv("FILE_SCAN_IO")),
         # abuse.ch query APIs need one shared Auth-Key (free): https://auth.abuse.ch/
         "urlhaus": bool(os.getenv("ABUSECH_AUTH_KEY")),
         "threatfox": bool(os.getenv("ABUSECH_AUTH_KEY")),

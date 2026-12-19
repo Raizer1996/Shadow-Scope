@@ -179,12 +179,8 @@ _DEFAULT_BUCKETS: dict[str, tuple[float, float]] = {
     "ctlogs":       (90, 3600),    # api.ctlogs.dev: 100/h anonymous or free key
     "nvd":          (5, 30),       # NVD: 5 / 30 s unauthenticated
     "pdns":         (15, 60),      # Mnemonic free tier: 1k / day
-    # Sandbox / submission APIs — caps per their published free tiers.
-    "hybrid_analysis": (5, 60),    # public-key tier ~200 / hour
     "malwarebazaar": (30, 60),     # abuse.ch — generous
     "yaraify":       (30, 60),     # abuse.ch — same fair-use terms
-    "filescan_io":  (5, 60),       # community tier
-    "joe_sandbox":  (4, 60),       # Joe Cloud free is very tight
     # Outbound webhook receivers (SIEM / ticketing / IR platforms). Most are
     # idempotent so a comfortable 10/sec ceiling keeps bursts polite while
     # still letting bulk enrichments fan out.

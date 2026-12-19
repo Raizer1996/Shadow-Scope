@@ -1,3 +1,7 @@
 # Windows batch files need CRLF; LF-only .cmd files can misparse in cmd.exe.
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+# Vendored third-party dashboard files: keep them byte-for-byte (their hashes
+# are checked against vendor/manifest.json).
+ioc_tool/web/static/vendor/** -text

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import time
 from typing import Any
 
 import requests
@@ -33,6 +34,65 @@ DEFAULT_MODEL = "llama3.2"
 DEFAULT_TIMEOUT = 30
 DEFAULT_NUM_PREDICT = 200
 DEFAULT_TEMPERATURE = 0.2
+
+# "Can the summary work?" is asked by every page load, so the answer is kept
+# for a minute per server and model. The probe itself is one short request.
+_PROBE_TIMEOUT_S = 1.0
+_PROBE_TTL_S = 60.0
+_probe_state: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def base_url() -> str:
+    """The Ollama server this install would ask (``OLLAMA_BASE_URL`` or the local default)."""
+    return (os.getenv("OLLAMA_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+
+
+def model_name() -> str:
+    return os.getenv("OLLAMA_MODEL") or DEFAULT_MODEL
+
+
+def _probe(base: str) -> list[str] | None:
+    """The names of the models an Ollama server at ``base`` holds; ``None`` when no server answers."""
+    try:
+        response = requests.get(f"{base}/api/tags", timeout=_PROBE_TIMEOUT_S)
+        if response.status_code != 200:
+            return None
+        payload = response.json()
+    except Exception:
+        return None
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return None
+    return [str(m.get("name") or m.get("model") or "") for m in models if isinstance(m, dict)]
+
+
+def _holds(names: list[str], model: str) -> bool:
+    """Ollama lists ``llama3.2:latest`` for a model asked for as ``llama3.2``."""
+    wanted = model if ":" in model else f"{model}:latest"
+    return any(name in (model, wanted) for name in names)
+
+
+def state(*, refresh: bool = False) -> dict[str, Any]:
+    """``{"available", "server", "model"}``: can a summary be written right now?
+
+    ``server`` says a model server answers; ``available`` also needs the
+    configured model to be installed on it (a server with no such model
+    answers every request with an error). Sends no indicator and no prompt,
+    only a request for the server's model list.
+    """
+    base, model = base_url(), model_name()
+    now = time.monotonic()
+    known = _probe_state.get((base, model))
+    if known is not None and not refresh and now - known[0] < _PROBE_TTL_S:
+        return dict(known[1])
+    names = _probe(base)
+    answer = {"available": names is not None and _holds(names, model), "server": names is not None, "model": model}
+    _probe_state[(base, model)] = (now, answer)
+    return dict(answer)
+
+
+def available(*, refresh: bool = False) -> bool:
+    return bool(state(refresh=refresh)["available"])
 
 
 # ---------------------------------------------------------------------------

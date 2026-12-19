@@ -1,31 +1,6 @@
-// Brutalist — Enrich view with big mono score block, MITRE strip, WHOIS timeline,
-// pivot panel, drill chips, and inline source toggle.
-
-// Counter-up hook — animates a number from its previous value to
-// `target` over `dur` ms when target changes. Used for the giant
-// score reveal so switching IOCs feels earned. Uses requestAnimationFrame.
-function useCounter(target, dur = 700) {
-  const [val, setVal] = React.useState(target);
-  const prev = React.useRef(target);
-  const raf = React.useRef(0);
-  React.useEffect(() => {
-    const start = performance.now();
-    const from = prev.current;
-    const to = target;
-    cancelAnimationFrame(raf.current);
-    const tick = (t) => {
-      const k = Math.min(1, (t - start) / dur);
-      // easeOutQuart
-      const eased = 1 - Math.pow(1 - k, 4);
-      setVal(Math.round(from + (to - from) * eased));
-      if (k < 1) raf.current = requestAnimationFrame(tick);
-      else prev.current = to;
-    };
-    raf.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf.current);
-  }, [target, dur]);
-  return val;
-}
+// Brutalist — Enrich view: verdict line, evidence table and one context line on
+// the first screen; everything else (analyst tools, radar, map, history,
+// related indicators) in collapsed sections.
 
 // Skeleton card shown between enrich-button press and the final event.
 // While the stream is active, lists each source as it lands so the user
@@ -78,7 +53,7 @@ function EnrichSkeleton({ ioc, fmt, landed, skipped, pending }) {
   );
 }
 
-function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabledSources, setDisabledSources, onPivot, onEnrich, enriching, wide, clearRecentStrip, pendingIoc, streamProgress }) {
+function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabledSources, setDisabledSources, onPivot, onEnrich, enriching, clearRecentStrip, pendingIoc, streamProgress }) {
   // Instant feedback path: a fetch is in flight for an IOC that isn't the
   // currently active record, OR the active record is the streaming stub
   // (modules dict is being filled in piecewise). Render the skeleton with
@@ -120,9 +95,6 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
   const symbolicFlags = window.IOC_FLAGS(ioc);
   const hasGeo = !!(ioc.geo && (ioc.geo.lat != null || ioc.geo.country));
 
-  // Animated score — counts up from previous IOC's score on each switch
-  const animatedScore = useCounter(adjustedScore, 700);
-
   const toggleSource = (name) => {
     const next = new Set(disabledSources);
     if (next.has(name)) next.delete(name); else next.add(name);
@@ -130,11 +102,41 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
   };
   const resetSources = () => setDisabledSources(new Set());
 
+  // ── First screen: what it is, why, and one line of context ────────────────
+  const agreement = ioc.agreement || {};
+  const strongest = modules
+    .filter(([name, m]) => (m.score || 0) > 0 && !disabledSources.has(name))
+    .sort((x, y) => y[1].score - x[1].score)[0];
+  const allowed = ioc.listed && ioc.listed.list === "allow";
+  const why = allowed
+    ? "on your allowlist: nothing was looked up"
+    : sev.label === "UNKNOWN" || !agreement.sources_total
+      ? "no source has an opinion on it"
+      : agreement.sources_flagged === 0
+        ? (agreement.sources_total === 1
+            ? "the one source with an opinion does not flag it"
+            : `none of the ${agreement.sources_total} sources with an opinion flag it`)
+          + (strongest ? ` · highest: ${strongest[0]} ${strongest[1].score}` : "")
+        : `${agreement.sources_flagged} of ${agreement.sources_total} sources flag it` + (strongest ? ` · strongest: ${strongest[0]} ${strongest[1].score}` : "");
+  const context = enrichContextBits(ioc, fmt);
+  const threats = collectThreats(ioc);
+  const noteCount = (ioc.notes || []).length;
+  const analystSummary = [
+    ioc.verdict && ioc.verdict.verdict ? `verdict: ${String(ioc.verdict.verdict).replace("_", " ")}` : "no verdict",
+    noteCount ? `${noteCount} note${noteCount === 1 ? "" : "s"}` : "",
+    ioc.case ? `case ${ioc.case}` : "",
+    ioc.watch ? "watched" : "",
+  ].filter(Boolean).join(" · ");
+  const geoSummary = ioc.geo
+    ? [[ioc.geo.city, ioc.geo.country_name || ioc.geo.country].filter(Boolean).join(", "), ioc.geo.org].filter(Boolean).join(" · ")
+    : "";
+  const hasShots = ["ip", "domain", "url"].includes(ioc.type) && !!ioc.modules.URLscan;
+
   const sourcesBlock = (
     <section className="sources-block">
           <div className="sec-head">
             <span className="sec-title glitch" data-text="SOURCE ATTRIBUTION">SOURCE ATTRIBUTION</span>
-            <span className="sec-meta">{modules.length} answered{Object.keys(ioc.unavailable || {}).length > 0 ? ` · ${Object.keys(ioc.unavailable).length} unavailable` : ""} · ordered by score</span>
+            <span className="sec-meta">{modules.length} answered{Object.keys(ioc.unavailable || {}).length > 0 ? ` · ${Object.keys(ioc.unavailable).length} unavailable` : ""}{Object.keys(ioc.held || {}).length > 0 ? ` · ${Object.keys(ioc.held).length} not asked` : ""} · ordered by score</span>
             <span className="sec-meta dim">click row → toggle inclusion</span>
           </div>
           <SourceTable
@@ -169,133 +171,256 @@ function EnrichView({ ioc, fmt, llm, results, setResults, setActiveIocId, disabl
         )}
       </div>
 
-      <section className="hero">
-        <div className="hero-left">
-          <div className="hero-ioc-row">
-            <span className="hero-type">{ioc.type.toUpperCase()}</span>
-            <Copyable text={fmt(ioc.ioc)}>
-              <span className="hero-ioc">{fmt(ioc.ioc)}</span>
-            </Copyable>
-            <span className="hero-time">enriched <Relative iso={ioc.enriched_at} /></span>
-          </div>
 
-          {symbolicFlags.length > 0 && <FlagStrip ioc={ioc} />}
+      <section className="first-screen">
+        <div className="verdict-line" style={{ borderLeftColor: sev.fg }}>
+          <span className="vl-score" style={{ background: sev.fg }} data-score={adjustedScore} title="Composite score, 0 to 100">{adjustedScore}</span>
+          <span className="vl-tier" style={{ color: sev.fg }}>{sev.label}</span>
+          <span className="hero-type">{ioc.type.toUpperCase()}</span>
+          <Copyable text={fmt(ioc.ioc)}>
+            <span className="vl-ioc">{fmt(ioc.ioc)}</span>
+          </Copyable>
+          <span className="vl-why">{why}</span>
+          {ioc.verdict && ioc.verdict.verdict && (
+            <span className="vl-analyst" title={ioc.verdict.note || "your verdict"}>your verdict: <b>{String(ioc.verdict.verdict).replace("_", " ")}</b></span>
+          )}
+          <span className="vl-time dim">enriched <Relative iso={ioc.enriched_at} /></span>
+        </div>
 
-          <div className="hero-grid">
-            <div className="score-stack">
-              <div className="score-block" style={{ borderColor: sev.fg }}>
-                <div className="score-top">
-                  <span>SCORE / 100</span>
-                  <span className="dim">{ioc.type}</span>
-                </div>
-                <div
-                  className={`score-num-big ${animatedScore !== adjustedScore ? "is-tweening" : ""}`}
-                  style={{ color: sev.fg }}
-                  data-score={adjustedScore}
-                >{String(animatedScore).padStart(2, "0")}</div>
-                <div className="score-bar">
-                  <div className="score-bar-fill" style={{ width: `${animatedScore}%`, background: sev.fg }} />
-                  <span className="score-tick" style={{ left: "20%" }} />
-                  <span className="score-tick" style={{ left: "40%" }} />
-                  <span className="score-tick" style={{ left: "60%" }} />
-                  <span className="score-tick" style={{ left: "80%" }} />
-                </div>
-                <div className="score-tier-banner" style={{ background: sev.fg, color: "var(--bg)" }}>
-                  <span className="stb-glyph">{sev.label === "CRITICAL" ? "[!!!]" : sev.label === "HIGH" ? "[!!]" : sev.label === "MEDIUM" ? "[!]" : sev.label === "LOW" ? "[·]" : sev.label === "UNKNOWN" ? "[?]" : "[ok]"}</span>
-                  <span className="stb-label glitch" data-text={sev.label}>{sev.label}</span>
-                </div>
-                {disabledSources.size > 0 && (
-                  <div className="score-adjusted">
-                    <span>ADJUSTED · {disabledSources.size} src excluded</span>
-                    <button onClick={resetSources}>reset</button>
-                  </div>
-                )}
+        {(symbolicFlags.length > 0 || ioc.degraded || Object.keys(ioc.held || {}).length > 0 || disabledSources.size > 0
+          || (ioc.prev_score !== undefined && ioc.prev_score !== ioc.final_score) || ioc.case) && (
+          <div className="verdict-notes">
+            {symbolicFlags.length > 0 && <FlagStrip ioc={ioc} />}
+            {disabledSources.size > 0 && (
+              <div className="chip" title="The score above leaves out the sources you switched off in the table. Nothing is saved.">
+                <b>ADJUSTED</b> · {disabledSources.size} source{disabledSources.size === 1 ? "" : "s"} left out
+                <button type="button" onClick={resetSources}
+                        style={{ marginLeft: 10, padding: "1px 8px", background: "transparent", color: "inherit", border: "1px solid currentColor", font: "inherit", cursor: "pointer" }}>reset</button>
               </div>
-            </div>
-
-            <div className="hero-meta">
-              {ioc.degraded && (
-                <div className="chip" style={{ borderColor: "var(--med)", color: "var(--med)", display: "block", lineHeight: 1.5 }}
-                     title="These sources timed out, were rate-limited or errored. The score uses only the sources that answered and was not written to history. Re-enrich to retry.">
-                  <b>⚠ DEGRADED</b> · no answer from{" "}
-                  {Object.entries(ioc.unavailable || {}).map(([k, v]) => `${k} (${String(v).replace(/_/g, " ")})`).join(", ") || "one or more sources"}
-                  <span className="dim"> · score may be understated · not recorded in history</span>
-                  {onEnrich && (
-                    <button type="button" disabled={!!enriching}
-                            onClick={() => onEnrich(ioc.ioc)}
-                            title="Re-run this IOC. Sources that already answered come from the 24 h cache (no quota spent); only the ones that failed are fetched again."
-                            style={{ marginLeft: 10, padding: "1px 8px", background: "transparent", color: "var(--med)", border: "1px solid var(--med)", font: "inherit", cursor: enriching ? "wait" : "pointer" }}>
-                      {enriching ? "retrying…" : "↻ retry failed sources"}
-                    </button>
-                  )}
-                </div>
-              )}
-              <ConsensusChip a={ioc.agreement} ioc={ioc} />
-              <NamedThreatStrip ioc={ioc} compact />
-              {ioc.prev_score !== undefined && ioc.prev_score !== ioc.final_score && <DeltaChip prev={ioc.prev_score} curr={ioc.final_score} ioc={ioc} />}
-              {ioc.case && <CaseChip caseId={ioc.case} />}
-              <CaseAssignBar ioc={ioc} />
-              <AnalystBar ioc={ioc} setResults={setResults} />
-              {ioc.type === "domain" && (
-                <div className="hero-flags">
-                  <div className="flags-label">HEURISTICS · local signals</div>
-                  {flags.length === 0 && <div className="flags-empty">// no flags fired</div>}
-                  {flags.map((f, i) => {
-                    const explanation = window.HEUR_EXPLAIN[f.k] || "";
-                    const fullName = {
-                      NRD: "Newly Registered Domain",
-                      DGA: "Domain Generation Algorithm",
-                      TYPOSQUAT: "Typosquat against brand",
-                      IDN: "IDN homograph attack"
-                    }[f.k] || f.k;
-                    return (
-                      <div key={i} className="flag-row" title={explanation}>
-                        <span className="flag-k" style={{ color: sevOf(f.score).fg }}>{f.k}</span>
-                        <span className="flag-v">
-                          <span className="flag-fullname">{fullName}</span>
-                          <span className="flag-detail dim">{f.v}</span>
-                        </span>
-                        <span className="flag-bar"><span style={{ width: `${f.score}%`, background: sevOf(f.score).fg }} /></span>
-                        <span className="flag-score">{f.score}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            )}
+        {ioc.degraded && (
+          <div className="chip" style={{ borderColor: "var(--med)", color: "var(--med)", display: "block", lineHeight: 1.5 }}
+               title="These sources timed out, were rate-limited or errored. The score uses only the sources that answered and was not written to history. Re-enrich to retry.">
+            <b>⚠ DEGRADED</b> · no answer from{" "}
+            {Object.entries(ioc.unavailable || {}).map(([k, v]) => `${k} (${String(v).replace(/_/g, " ")})`).join(", ") || "one or more sources"}
+            <span className="dim"> · score may be understated · not recorded in history</span>
+            {onEnrich && (
+              <button type="button" disabled={!!enriching}
+                      onClick={() => onEnrich(ioc.ioc)}
+                      title="Re-run this IOC. Sources that already answered come from the 24 h cache (no quota spent); only the ones that failed are fetched again."
+                      style={{ marginLeft: 10, padding: "1px 8px", background: "transparent", color: "var(--med)", border: "1px solid var(--med)", font: "inherit", cursor: enriching ? "wait" : "pointer" }}>
+                {enriching ? "retrying…" : "↻ retry failed sources"}
+              </button>
+            )}
           </div>
+        )}
+        {Object.keys(ioc.held || {}).length > 0 && (
+          <div className="chip dim" style={{ display: "block", lineHeight: 1.5 }}
+               title="Sources with a small quota are asked only when their answer can still matter. Not asked is not the same as no hit.">
+            <b>NOT ASKED</b> · to save quota:{" "}
+            {Object.entries(ioc.held).map(([k, v]) => `${k} (${String(v)})`).join(", ")}
+            {onEnrich && (
+              <button type="button" disabled={!!enriching}
+                      onClick={() => onEnrich(ioc.ioc, { deep: true })}
+                      title="Re-run this IOC and ask every source. Sources that already answered come from the 24 h cache."
+                      style={{ marginLeft: 10, padding: "1px 8px", background: "transparent", color: "inherit", border: "1px solid currentColor", font: "inherit", cursor: enriching ? "wait" : "pointer" }}>
+                {enriching ? "asking…" : "ask them"}
+              </button>
+            )}
+          </div>
+        )}
+            {ioc.prev_score !== undefined && ioc.prev_score !== ioc.final_score && <DeltaChip prev={ioc.prev_score} curr={ioc.final_score} ioc={ioc} />}
+            {ioc.case && <CaseChip caseId={ioc.case} />}
+          </div>
+        )}
 
-          {hasGeo && <IpCorePanel ioc={ioc} fmt={fmt} />}
+        <div className="context-line">
+          <span className="cl-label">CONTEXT</span>
+          {context.length === 0
+            ? <span className="dim">nothing on record beyond the sources above</span>
+            : context.map((bit, i) => <span key={i} className="cl-bit">{bit}</span>)}
         </div>
 
-        <HeroSplitter />
-
-        <div className={`hero-right ${hasGeo ? "has-geo" : ""} ${wide ? "wide" : ""}`}>
-          <SpiderChart ioc={ioc} sev={sev} disabledSources={disabledSources} />
-          {hasGeo && <NetworkGeoPanel ioc={ioc} results={results} setActiveIocId={setActiveIocId} />}
-          {wide && sourcesBlock}
-        </div>
+        {sourcesBlock}
       </section>
 
-      <CveBlock ioc={ioc} />
-      <HashCorePanel ioc={ioc} />
-      <DomainCorePanel ioc={ioc} />
-      <MitreStrip ioc={ioc} onPivot={onPivot} />
-      <ScoreHistorySparkline ioc={ioc} />
-      <WhoisTimeline ioc={ioc} fmt={fmt} />
-      <IocTimeline ioc={ioc} />
-      <CrtshBlock ioc={ioc} fmt={fmt} />
-      <ScreenshotBlock ioc={ioc} fmt={fmt} />
-
-      <div className={`enrich-split ${wide ? "solo" : ""}`}>
-        {!wide && sourcesBlock}
-
-        <PivotPanel ioc={ioc} results={results} setResults={setResults} setActiveIocId={setActiveIocId} onEnrich={onEnrich} fmt={fmt} />
+      <div className="folds">
+        <Fold id="analyst" title="ANALYST" summary={analystSummary}>
+          <CaseAssignBar ioc={ioc} />
+          <AnalystBar ioc={ioc} setResults={setResults} />
+        </Fold>
+        <Fold id="score" title="SCORE BREAKDOWN"
+              summary={agreement.sources_total ? `${agreement.sources_flagged}/${agreement.sources_total} flagged · agreement ${agreement.consensus}` : "no opinions"}>
+          <ConsensusChip a={ioc.agreement} ioc={ioc} />
+          <SpiderChart ioc={ioc} sev={sev} disabledSources={disabledSources} />
+          {ioc.type === "domain" && (
+            <div className="hero-flags">
+              <div className="flags-label">HEURISTICS · local signals</div>
+              {flags.length === 0 && <div className="flags-empty">// no flags fired</div>}
+              {flags.map((f, i) => {
+                const explanation = window.HEUR_EXPLAIN[f.k] || "";
+                const fullName = {
+                  NRD: "Newly Registered Domain",
+                  DGA: "Domain Generation Algorithm",
+                  TYPOSQUAT: "Typosquat against brand",
+                  IDN: "IDN homograph attack"
+                }[f.k] || f.k;
+                return (
+                  <div key={i} className="flag-row" title={explanation}>
+                    <span className="flag-k" style={{ color: sevOf(f.score).fg }}>{f.k}</span>
+                    <span className="flag-v">
+                      <span className="flag-fullname">{fullName}</span>
+                      <span className="flag-detail dim">{f.v}</span>
+                    </span>
+                    <span className="flag-bar"><span style={{ width: `${f.score}%`, background: sevOf(f.score).fg }} /></span>
+                    <span className="flag-score">{f.score}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Fold>
+        {threats.length > 0 && (
+          <Fold id="threats" title="NAMED THREATS" summary={threats.slice(0, 4).map(t => t.value).join(" · ") + (threats.length > 4 ? ` · +${threats.length - 4}` : "")}>
+            <NamedThreatStrip ioc={ioc} />
+            <MitreStrip ioc={ioc} onPivot={onPivot} />
+          </Fold>
+        )}
+        {hasGeo && (
+          <Fold id="network" title="NETWORK · MAP" summary={geoSummary}>
+            <div className="fold-pair">
+              <IpCorePanel ioc={ioc} fmt={fmt} />
+              <NetworkGeoPanel ioc={ioc} results={results} setActiveIocId={setActiveIocId} />
+            </div>
+          </Fold>
+        )}
+        {ioc.type === "cve" && (
+          <Fold id="cve" title="CVE DETAIL" summary="description · CVSS vector · EPSS · KEV · affected products">
+            <CveBlock ioc={ioc} />
+          </Fold>
+        )}
+        {ioc.type === "hash" && (
+          <Fold id="file" title="FILE DETAIL" summary="hashes · file type · names · detections">
+            <HashCorePanel ioc={ioc} />
+          </Fold>
+        )}
+        {ioc.type === "domain" && (
+          <Fold id="domain" title="DOMAIN DETAIL" summary="DNS · TLS · categories · registration timeline · certificates">
+            <DomainCorePanel ioc={ioc} />
+            <WhoisTimeline ioc={ioc} fmt={fmt} />
+            <CrtshBlock ioc={ioc} fmt={fmt} />
+          </Fold>
+        )}
+        <Fold id="history" title="HISTORY" summary="score over time · dates the sources report · your actions">
+          <ScoreHistorySparkline ioc={ioc} />
+          <IocTimeline ioc={ioc} />
+        </Fold>
+        {hasShots && (
+          <Fold id="screenshot" title="PAGE SCREENSHOT" summary="scans urlscan already holds; an image loads only when you ask">
+            <ScreenshotBlock ioc={ioc} fmt={fmt} />
+          </Fold>
+        )}
+        <Fold id="related" title="RELATED INDICATORS" summary="same network, domain, case, malware; local cache only">
+          <PivotPanel ioc={ioc} results={results} setResults={setResults} setActiveIocId={setActiveIocId} onEnrich={onEnrich} fmt={fmt} />
+        </Fold>
+        {llm && (
+          <Fold id="llm" title="AI SUMMARY" summary="local model" defaultOpen>
+            <LlmVerdict ioc={ioc} fmt={fmt} sev={sev} />
+          </Fold>
+        )}
       </div>
-
-      {llm && <LlmVerdict ioc={ioc} fmt={fmt} sev={sev} />}
     </div>
   );
+}
+
+// One collapsed section of the indicator page. Its body is mounted only while
+// open, so a closed section costs no request and no layout. Open / closed is
+// remembered per section (not per indicator) in localStorage.
+function Fold({ id, title, summary, defaultOpen = false, children }) {
+  const key = "ss_fold_" + id;
+  const [open, setOpen] = React.useState(() => {
+    try { const v = localStorage.getItem(key); return v == null ? defaultOpen : v === "1"; } catch (e) { return defaultOpen; }
+  });
+  const toggle = () => {
+    const next = !open;
+    try { localStorage.setItem(key, next ? "1" : "0"); } catch (e) {}
+    setOpen(next);
+  };
+  return (
+    <section className={`fold ${open ? "open" : ""}`} data-fold={id}>
+      <button type="button" className="fold-head" aria-expanded={open} onClick={toggle}>
+        <span className="fold-caret">{open ? "▾" : "▸"}</span>
+        <span className="fold-title">{title}</span>
+        {summary ? <span className="fold-sum dim">{summary}</span> : null}
+      </button>
+      {open && <div className="fold-body">{children}</div>}
+    </section>
+  );
+}
+
+// The one context line under the evidence table: where / whose / how old.
+// Plain strings, most telling first; an empty list means nothing is known.
+function enrichContextBits(ioc, fmt) {
+  const bits = [];
+  const core = ioc.core || {};
+  const mods = ioc.modules || {};
+  const day = (v) => (v ? String(v).slice(0, 10) : "");
+  if (ioc.type === "ip") {
+    const g = ioc.geo || {};
+    const where = [g.city, g.country_name || g.country].filter(Boolean).join(", ");
+    if (where) bits.push(where);
+    const net = [g.asn, g.org].filter(Boolean).join(" ");
+    if (net) bits.push(net);
+    const host = (g.hostnames || []).filter(Boolean)[0];
+    if (host) bits.push("rDNS " + fmt(host));
+    const ports = (g.ports || []).length;
+    if (ports) bits.push(`${ports} open port${ports === 1 ? "" : "s"}`);
+  } else if (ioc.type === "domain") {
+    // The registrar and the date sit under core.registration (WHOIS first, then VirusTotal).
+    const reg = core.registration || {};
+    const whois = (mods.WHOIS && mods.WHOIS.data) || {};
+    const nrd = ((mods.Heuristics && mods.Heuristics.data) || {}).nrd || {};
+    const created = reg.creation_date || whois.creation_date;
+    if (reg.registrar) bits.push("registrar " + reg.registrar);
+    if (created) bits.push("registered " + day(created) + (nrd.age_days != null ? ` (${nrd.age_days} d ago)` : ""));
+    else if (nrd.age_days != null) bits.push(`${nrd.age_days} d old`);
+    const records = (core.dns_records || []).length;
+    if (records) bits.push(`${records} DNS record${records === 1 ? "" : "s"}`);
+    const cn = core.tls && core.tls.issuer_cn;
+    if (cn) bits.push("TLS by " + cn);
+  } else if (ioc.type === "hash") {
+    const fm = core.file_meta || {};
+    const name = fm.meaningful_name || (fm.names || [])[0];
+    if (name) bits.push(name);
+    if (fm.file_type || fm.magika) bits.push(fm.file_type || fm.magika);
+    if (fm.file_size != null) bits.push(fm.file_size < 1048576 ? `${(fm.file_size / 1024).toFixed(1)} KB` : `${(fm.file_size / 1048576).toFixed(2)} MB`);
+    if (fm.first_submission) bits.push("first seen " + day(fm.first_submission));
+  } else if (ioc.type === "cve") {
+    const nvd = (mods.NVD && mods.NVD.data) || {};
+    const cvss = ((((nvd.metrics || {}).cvssMetricV31 || [])[0] || {}).cvssData) || {};
+    const epss = (mods.EPSS && mods.EPSS.data) || {};
+    const kev = (mods.KEV && mods.KEV.data) || {};
+    if (cvss.baseScore != null) bits.push(`CVSS ${cvss.baseScore}${cvss.baseSeverity ? " " + cvss.baseSeverity : ""}`);
+    if (epss.epss != null) bits.push(`EPSS ${Math.round(epss.epss * 10000) / 100}%`);
+    bits.push(kev.cveID || kev.vulnerabilityName ? "in CISA KEV" + (kev.knownRansomwareCampaignUse === "Known" ? " (ransomware use)" : "") : "not in CISA KEV");
+    if (nvd.published) bits.push("published " + day(nvd.published));
+  } else if (ioc.type === "url") {
+    let host = "";
+    try { host = new URL(ioc.ioc).hostname; } catch (e) {}
+    if (host) bits.push("host " + fmt(host));
+  } else if (ioc.type === "email") {
+    const at = String(ioc.ioc).lastIndexOf("@");
+    if (at > 0) bits.push("domain " + fmt(String(ioc.ioc).slice(at + 1)));
+  }
+  // "Emotet" and "win.emotet" are one family: keep the first spelling seen.
+  const fam = [];
+  const famSeen = new Set();
+  collectThreats(ioc).filter(t => t.kind === "adversary" || t.kind === "family").forEach(t => {
+    const key = t.value.toLowerCase().replace(/^[a-z]{2,6}\./, "");
+    if (!famSeen.has(key)) { famSeen.add(key); fam.push(t.value); }
+  });
+  if (fam.length) bits.push("linked to " + fam.slice(0, 2).join(", "));
+  return bits;
 }
 
 // SpiderChart — per-source score polygon. Honors disabled sources (greys out).
@@ -401,7 +526,9 @@ function SpiderChart({ ioc, sev, disabledSources = new Set() }) {
       // a 0-score axis with a distinctive marker.
       const missed = !mod;
       const down = missed && !!(ioc.unavailable || {})[name];
-      return [name, mod || { score: 0, data: {}, missed: true, down }, missed];
+      // held = a scarce source that was not asked (source tiers): not a "no hit".
+      const held = missed && !!(ioc.held || {})[name];
+      return [name, mod || { score: 0, data: {}, missed: true, down, held }, missed];
     });
   } else {
     entries = Object.entries(ioc.modules)
@@ -608,7 +735,7 @@ function SpiderChart({ ioc, sev, disabledSources = new Set() }) {
               <text x={labelP.x} y={labelP.y + dy + 6}
                 fill={m.down ? "var(--med)" : missed ? "#5a5a5a" : sevOf(m.score).fg}
                 fontFamily="JetBrains Mono" fontSize="11" fontWeight="800" textAnchor={anchor}>
-                {m.down ? "n/a" : missed ? "no hit" : String(m.score).padStart(2, "0")}
+                {m.down ? "n/a" : m.held ? "not asked" : missed ? "no hit" : String(m.score).padStart(2, "0")}
               </text>
             </g>
           );
@@ -746,11 +873,12 @@ function AnalystBar({ ioc, setResults }) {
   const [draft, setDraft] = React.useState("");
   const [msg, setMsg] = React.useState(null);
   const [listed, setListed] = React.useState(ioc.listed || null);
+  const [armed, setArmed] = React.useState(false);   // delete asks twice
 
   React.useEffect(() => {
     setListed(ioc.listed || null);
     setVerdict(ioc.verdict || null); setNotes(ioc.notes || []); setWatch(ioc.watch || null);
-    setDraft(""); setMsg(null);
+    setDraft(""); setMsg(null); setArmed(false);
   }, [ioc.id]);
 
   // Keep the strip record in step so switching IOCs and back keeps the state.
@@ -848,6 +976,21 @@ function AnalystBar({ ioc, setResults }) {
           </React.Fragment>
         )}
         {listed && <span className="dim small">· score updates on the next enrich or reload</span>}
+      </div>
+      <div style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span className="chip-label" title="Remove this indicator and everything stored about it: source answers, notes, history, verdict, watch entry">STORED</span>
+        {armed ? (
+          <React.Fragment>
+            <span className="small" style={{ color: "var(--crit, #f43f5e)", fontWeight: 700 }}>DELETE FOR GOOD?</span>
+            <button type="button" style={btn(true, "var(--crit, #f43f5e)")} title="Cannot be undone"
+                    onClick={() => call(window.ssApi("DELETE", "/api/ui/ioc?ioc=" + encodeURIComponent(ioc.ioc)),
+                      () => { setArmed(false); if (setResults) setResults(prev => prev.filter(r => r.id !== ioc.id)); })}>YES, DELETE</button>
+            <button type="button" style={btn(false, "var(--ink-2)")} onClick={() => setArmed(false)}>KEEP</button>
+          </React.Fragment>
+        ) : (
+          <button type="button" style={btn(false, "var(--ink-2)")} title="Asks once more before anything is removed"
+                  onClick={() => setArmed(true)}>DELETE INDICATOR</button>
+        )}
       </div>
       {msg && <div className="small" style={{ color: "var(--bad, #ff7474)" }}>// {msg}</div>}
     </div>
@@ -1342,85 +1485,6 @@ function SourceDrawer({ name, mod, ioc }) {
       </div>
       {finalRows.length === 0 ? <div className="dim">// no data fields populated for this source</div> : finalRows}
     </div>
-  );
-}
-
-// Draggable column splitter between hero-left (score + IP core) and hero-right
-// (source profile + map). Drag → updates --hero-left-fr / --hero-right-fr CSS
-// vars on :root. Choice persists to localStorage so a return visit keeps the
-// analyst's preferred split.
-function HeroSplitter() {
-  const dragging = React.useRef(false);
-  const heroRef = React.useRef(null);
-  const dividerRef = React.useRef(null);
-
-  React.useEffect(() => {
-    try {
-      const saved = localStorage.getItem("ss_hero_split");
-      if (saved) {
-        const v = parseFloat(saved);
-        if (!isNaN(v) && v >= 0.15 && v <= 0.65) {
-          document.documentElement.style.setProperty("--hero-left-fr", v.toFixed(3) + "fr");
-          document.documentElement.style.setProperty("--hero-right-fr", (1 - v).toFixed(3) + "fr");
-        }
-      }
-    } catch (e) {}
-  }, []);
-
-  React.useEffect(() => {
-    if (dividerRef.current) {
-      heroRef.current = dividerRef.current.closest(".hero");
-    }
-    const onMove = (e) => {
-      if (!dragging.current || !heroRef.current) return;
-      const rect = heroRef.current.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const ratio = Math.max(0.18, Math.min(0.62, x / rect.width));
-      document.documentElement.style.setProperty("--hero-left-fr", ratio.toFixed(3) + "fr");
-      document.documentElement.style.setProperty("--hero-right-fr", (1 - ratio).toFixed(3) + "fr");
-      try { localStorage.setItem("ss_hero_split", String(ratio)); } catch (err) {}
-    };
-    const onUp = () => {
-      if (dragging.current && dividerRef.current) {
-        dividerRef.current.classList.remove("dragging");
-      }
-      dragging.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, []);
-
-  const onDown = (e) => {
-    e.preventDefault();
-    dragging.current = true;
-    if (dividerRef.current) dividerRef.current.classList.add("dragging");
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  };
-
-  const onDblClick = () => {
-    // Reset to default split.
-    document.documentElement.style.removeProperty("--hero-left-fr");
-    document.documentElement.style.removeProperty("--hero-right-fr");
-    try { localStorage.removeItem("ss_hero_split"); } catch (e) {}
-  };
-
-  return (
-    <div
-      ref={dividerRef}
-      className="hero-splitter"
-      role="separator"
-      aria-orientation="vertical"
-      title="Drag to resize · double-click to reset"
-      onMouseDown={onDown}
-      onDoubleClick={onDblClick}
-    />
   );
 }
 

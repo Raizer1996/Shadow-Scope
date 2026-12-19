@@ -796,6 +796,61 @@ def test_ui_recent_requires_token(client, cache_db, monkeypatch):
     assert client.get("/api/ui/recent", headers=h).status_code == 200
 
 
+# ---------------------------------------------------------------------------
+# /api/ui/cached — one stored indicator, for the dashboard's deep link
+# ---------------------------------------------------------------------------
+
+
+def test_ui_cached_returns_the_stored_record_in_the_strip_shape(client, cache_db):
+    _seed_cache_row(cache_db, "203.0.113.9", "virustotal", age_days=1, score=40)
+    r = client.get("/api/ui/cached", params={"ioc": "203.0.113.9"})
+    assert r.status_code == 200
+    record = r.json()
+    assert record["ioc"] == "203.0.113.9"
+    # The same record the recent strip carries, so the page can drop it in.
+    assert record == client.get("/api/ui/recent").json()[0]
+
+
+def test_ui_cached_reads_a_defanged_or_differently_cased_value(client, cache_db):
+    _seed_cache_row(cache_db, "203.0.113.9", "virustotal", age_days=1, score=40)
+    ioc_id = cache_db.add_or_update_ioc("evil.example", "domain")
+    cache_db.add_enrichment(ioc_id, "otx", {}, 30)
+    assert client.get("/api/ui/cached", params={"ioc": " 203[.]0[.]113[.]9 "}).json()["ioc"] == "203.0.113.9"
+    assert client.get("/api/ui/cached", params={"ioc": "EVIL.Example"}).json()["ioc"] == "evil.example"
+
+
+def test_ui_cached_is_a_404_for_what_was_never_looked_up_and_starts_no_lookup(client, cache_db, monkeypatch):
+    """A link must not be able to send an indicator to a provider."""
+    from ioc_tool.core import enrich
+
+    def no_lookup(*args, **kwargs):
+        raise AssertionError("a deep link started a lookup")
+
+    # every way into a lookup: the two entry points and the per-source runner under them
+    for name in ("enrich_ioc", "enrich_ioc_async", "_run_source"):
+        monkeypatch.setattr(enrich, name, no_lookup)
+    cache_db.add_or_update_ioc("198.51.100.7", "ip")          # stored, every enrichment pruned
+    for value in ("never-seen.example", "198.51.100.7", "not an indicator"):
+        r = client.get("/api/ui/cached", params={"ioc": value})
+        assert r.status_code == 404, value
+        assert r.json() == {"detail": "not in the local cache"}
+    assert cache_db.get_ioc_id("never-seen.example") is None      # and nothing was stored for it
+
+
+def test_ui_cached_rejects_an_empty_or_oversized_value(client, cache_db):
+    assert client.get("/api/ui/cached").status_code == 422
+    assert client.get("/api/ui/cached", params={"ioc": ""}).status_code == 422
+    assert client.get("/api/ui/cached", params={"ioc": "a" * 2049}).status_code == 422
+
+
+def test_ui_cached_requires_token(client, cache_db, monkeypatch):
+    _seed_cache_row(cache_db, "203.0.113.9", "virustotal", age_days=1, score=40)
+    monkeypatch.setenv("SHADOWSCOPE_API_TOKEN", "secret")
+    assert client.get("/api/ui/cached", params={"ioc": "203.0.113.9"}).status_code == 401
+    h = {"Authorization": "Bearer secret"}
+    assert client.get("/api/ui/cached", params={"ioc": "203.0.113.9"}, headers=h).status_code == 200
+
+
 def test_ui_recent_rejects_out_of_range_limit(client, cache_db):
     """limit must be 1..500 — FastAPI enforces this at the route layer.
     The 500 ceiling lets the Watch tab pull a long history; the
