@@ -830,6 +830,26 @@ def get_ioc_id(value):
     conn.close()
     return row['id'] if row else None
 
+def get_ioc_row(value: str) -> dict | None:
+    """The iocs row for a value: ``{id, value, type, last_seen, last_score}``.
+
+    The value as given first, then lower-cased (hashes and hosts are stored
+    lower-cased, and are often pasted otherwise). None when not stored.
+    """
+    conn = get_db_connection()
+    try:
+        for candidate in dict.fromkeys((value, value.lower())):
+            row = conn.execute(
+                'SELECT id, value, type, last_seen, last_score FROM iocs WHERE value = ?',
+                (candidate,),
+            ).fetchone()
+            if row:
+                return dict(row)
+    finally:
+        conn.close()
+    return None
+
+
 def add_enrichment(ioc_id, source, data, score):
     conn = get_db_connection()
     cursor = conn.cursor()

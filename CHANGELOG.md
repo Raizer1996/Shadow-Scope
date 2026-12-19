@@ -7,6 +7,12 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Dashboard deep link.** `http://127.0.0.1:8765/ui#ioc=<indicator>`
+  opens that indicator's page from the local cache, so other tools can
+  link straight to it (defanged values work). A link only reads: an
+  indicator you have not looked up yet is put in the input bar and
+  waits for ENRICH, so opening a link never sends anything to a
+  provider. New endpoint `/api/ui/cached` returns one stored indicator.
 - **Dashboard works offline; opening it contacts no other host.** React,
   ReactDOM, Babel, Leaflet and the JetBrains Mono font were loaded from
   unpkg and Google Fonts on every visit: with no internet the page was

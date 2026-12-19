@@ -192,6 +192,7 @@ If pursuing one milestone at a time, these give the biggest SOC bang-per-buck:
 
 ## Done
 
+- [x] **Dashboard deep link** (2026-12-19) — `/ui#ioc=<value>` opens a stored indicator from the local cache (`GET /api/ui/cached`); an indicator that is not cached waits in the input bar and is never looked up by the link itself.
 - [x] **Empty tabs hidden** (2026-12-19, from the usage review) — Watch / Cases / Lists stay out of the tab strip while they hold nothing (`GET /api/ui/tabs` counts, "+ MORE" menu, shortcuts unchanged, shown again on a failed read).
 - [x] **Dead parts removed** (2026-12-19, from the usage review) — CLI: `analyze` with its three sandbox upload modules, `tag`, `workspaces` and `--workspace` (a set `SHADOWSCOPE_WORKSPACE` now stops the CLI and the MCP server with a message, `database.removed_workspace_problem`), the interactive menu and the start-up banner. Dashboard: LIVE ticker gone; 137 unused CSS rules pruned.
 - [x] **First-screen layout + one Indicators tab** (2026-12-19, from the usage review) — indicator page opens with verdict line, context line (`enrichContextBits`) and evidence table; everything else in `Fold` sections mounted on open. Batch, Search and the Watch history feed merged into `IndicatorsView` (`/api/ui/search` + `AddIndicatorsPanel` + `change` / `min_change` in `core/search.py`); Watch is the watchlist only.

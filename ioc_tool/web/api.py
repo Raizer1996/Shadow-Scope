@@ -1066,6 +1066,39 @@ async def ui_extract(payload: UiExtractRequest) -> dict[str, Any]:
     }
 
 
+def _cached_ui_record(row: dict[str, Any]) -> dict[str, Any] | None:
+    """One stored indicator in the dashboard's shape, rebuilt from the cache.
+
+    ``row`` is an iocs row (``id, value, type, last_seen, last_score``). No
+    provider is called. None when every enrichment of the row was pruned:
+    a record with no modules has nothing to show and breaks the panels.
+
+    ``enriched_at`` is the row's ``last_seen``, so the "enriched Xm ago"
+    chip shows the real cache age and not the page load.
+    """
+    modules, scores = _build_modules_from_cache(row["id"])
+    if not modules:
+        return None
+    result = {
+        "ioc": row["value"],
+        "type": row["type"],
+        "modules": modules,
+        "final_score": _cached_final(modules, scores),
+    }
+    last_score = row.get("last_score")
+    prev_score = int(last_score) if last_score is not None else None
+    shaped = _to_ui_shape(result, prev_score)
+    last_seen = row.get("last_seen")
+    if last_seen:
+        # Stored as "YYYY-MM-DD HH:MM:SS[.ffffff]": to ISO-8601 with "T" and
+        # a trailing "Z", which the dashboard parses like a live record's.
+        iso = str(last_seen).replace(" ", "T")
+        if "." in iso:
+            iso = iso.split(".", 1)[0]
+        shaped["enriched_at"] = iso + "Z"
+    return shaped
+
+
 @app.get("/api/ui/recent", dependencies=[Depends(require_token)])
 def ui_recent(
     limit: int = Query(8, ge=1, le=500, description="Max rows to return"),
@@ -1085,32 +1118,30 @@ def ui_recent(
     rows = database.get_recent_iocs(limit)
     out: list[dict[str, Any]] = []
     for row in rows:
-        modules, scores = _build_modules_from_cache(row["id"])
-        if not modules:
-            # Defensive: iocs row exists but every enrichment was pruned.
-            # Skip rather than emit a record with no signal — the strip
-            # pill would render with empty modules and break panels.
-            continue
-        result = {
-            "ioc": row["value"],
-            "type": row["type"],
-            "modules": modules,
-            "final_score": _cached_final(modules, scores),
-        }
-        last_score = row.get("last_score")
-        prev_score = int(last_score) if last_score is not None else None
-        shaped = _to_ui_shape(result, prev_score)
-        last_seen = row.get("last_seen")
-        if last_seen:
-            # Persisted as "YYYY-MM-DD HH:MM:SS[.ffffff]" — normalise to
-            # ISO-8601 with 'T' and a trailing 'Z' so the dashboard's
-            # Relative component parses it the same way as live records.
-            iso = str(last_seen).replace(" ", "T")
-            if "." in iso:
-                iso = iso.split(".", 1)[0]
-            shaped["enriched_at"] = iso + "Z"
-        out.append(shaped)
+        shaped = _cached_ui_record(row)
+        if shaped is not None:
+            out.append(shaped)
     return out
+
+
+@app.get("/api/ui/cached", dependencies=[Depends(require_token)])
+def ui_cached(
+    ioc: str = Query(..., min_length=1, max_length=2048, description="Indicator to read from the local cache (defanged is fine)"),
+) -> dict[str, Any]:
+    """One indicator from the local cache, in the dashboard's shape.
+
+    Backs the dashboard's deep link (``/ui#ioc=<value>``). It reads the
+    local database and nothing else: an indicator that was never looked
+    up is a 404, never a lookup. A link can be opened by anything (another
+    program, a page in the browser), so it must not be able to send an
+    indicator to a provider or spend quota.
+    """
+    database.init_db()
+    row = database.get_ioc_row(defang_mod.refang(ioc.strip()))
+    shaped = _cached_ui_record(row) if row else None
+    if shaped is None:
+        raise HTTPException(status_code=404, detail="not in the local cache")
+    return shaped
 
 
 @app.get("/api/ui/pivot", dependencies=[Depends(require_token)])
@@ -1145,25 +1176,9 @@ def ui_pivot(
     )
     out: list[dict[str, Any]] = []
     for row in rows:
-        modules, scores = _build_modules_from_cache(row["id"])
-        if not modules:
-            continue
-        result = {
-            "ioc": row["value"],
-            "type": row["type"],
-            "modules": modules,
-            "final_score": _cached_final(modules, scores),
-        }
-        last_score = row.get("last_score")
-        prev_score = int(last_score) if last_score is not None else None
-        shaped = _to_ui_shape(result, prev_score)
-        last_seen = row.get("last_seen")
-        if last_seen:
-            iso = str(last_seen).replace(" ", "T")
-            if "." in iso:
-                iso = iso.split(".", 1)[0]
-            shaped["enriched_at"] = iso + "Z"
-        out.append(shaped)
+        shaped = _cached_ui_record(row)
+        if shaped is not None:
+            out.append(shaped)
     return out
 
 
