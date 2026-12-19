@@ -241,6 +241,10 @@ Shown as chips in the dashboard, a `Class:` line in the CLI detail view and Mark
 - **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use); `delete <ioc>` removes one indicator with everything stored about it (source answers, index rows, notes, tags and case membership, score history, watch entry, verdict; `database.delete_ioc`, one transaction, block/allow entries kept). The same delete is `DELETE /api/ui/ioc?ioc=` (dashboard: Analyst section, asks twice) and the MCP tool `delete_ioc`, which only reports until `confirm=true`.
 - **Effect**: repeat queries within freshness TTL hit cache → no API spend; long-term disk growth is bounded by retention.
 
+### Asking only some sources (`only`)
+
+`enrich_ioc(..., only=[...])` (CLI `--only`, MCP `enrich_ioc(only=)`) sets `only_ctx` for the run. `_run_source` then answers for a source that was not named with its last stored row, whatever its age, and never calls its fetcher; a source with no stored row is simply absent. Sources in `LOCAL_SOURCES` (Tor, Feodo, SSLBL, KEV, URL, Email) are never switched off: the indicator is not sent anywhere (at most a public list is downloaded again). Source staging is off for such a run, so a named scarce source is asked. The composite and the stored score are computed over fresh and stored answers together, and the result carries `only`. `SOURCE_NAMES` lists every name; unknown names raise `ValueError` before any lookup.
+
 ### Offline feeds (`core/feeds.py`)
 
 abuse.ch publishes the URLhaus and ThreatFox databases as files. A copy on this machine answers a lookup without sending the indicator anywhere and without a query.

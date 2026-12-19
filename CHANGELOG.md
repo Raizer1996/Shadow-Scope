@@ -7,6 +7,17 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`enrich --only <sources>`: ask just the sources you name.**
+  `shadowscope enrich <ioc> --only virustotal,otx` contacts only those
+  sources (a named scarce source is asked even when the spend rules
+  would hold it back). Every other source contributes its last stored
+  answer, whatever its age, and is not contacted; the checks done on
+  this machine (Tor, Feodo, SSLBL, KEV, URL and e-mail structure) always
+  run: they never send the indicator, though a stale public list may be
+  downloaded again. The score is computed over all of it, so a one-source refresh
+  never replaces the stored score with a one-source score. The result
+  lists the named sources under `only`. An unknown name stops the run
+  before any lookup. Also on the MCP tool: `enrich_ioc(only="...")`.
 - **Delete an indicator.** Until now a stored indicator could only lose
   its source answers (`cache clear --ioc`); the row, its notes, verdict,
   case membership, score history and watch entry stayed for good.

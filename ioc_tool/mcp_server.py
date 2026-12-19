@@ -144,6 +144,7 @@ async def enrich_ioc(
     defang_output: bool = False,
     verbose: bool = False,
     deep: bool = False,
+    only: str = "",
 ) -> dict[str, Any]:
     """Enrich one IOC (IP / domain / URL / hash / CVE / ASN) across every applicable source.
 
@@ -154,6 +155,8 @@ async def enrich_ioc(
     ``held`` lists scarce sources that were **not asked**, to save quota: VirusTotal when
     the free sources already say Critical, Censys for an IP below Medium. Their absence
     is not a "no hit". ``deep=true`` asks them too.
+    ``only="virustotal,otx"`` asks just the named sources: every other source contributes
+    its last stored answer and is not contacted (local checks always run).
     ``verbose=true`` swaps each source's one-line ``detail`` for its raw provider ``data``
     (can be >100 KB for an IP). ``summary=true`` appends an ``llm_summary`` verdict from
     local Ollama when reachable. ``defang_output=true`` defangs the returned ``ioc``.
@@ -162,7 +165,14 @@ async def enrich_ioc(
     if isinstance(classified, dict):
         return classified
     value, ioc_type = classified
-    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache, **_deep_opt(deep))
+    options = _deep_opt(deep)
+    if only.strip():
+        named, unknown = enrich.resolve_only(only)
+        if unknown or not named:
+            return {"error": f"unknown source(s): {', '.join(unknown) or '(none given)'}",
+                    "sources": list(enrich.SOURCE_NAMES)}
+        options = {**options, "only": named}
+    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache, **options)
     if summary:
         verdict = await asyncio.to_thread(llm.summarize, result)
         if verdict:

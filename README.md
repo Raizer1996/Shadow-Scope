@@ -247,6 +247,15 @@ python3 -m ioc_tool.main shodan 1.1.1.1
 python3 -m ioc_tool.main show 8.8.8.8
 ```
 
+**Ask only some sources** — refresh one answer without spending the rest
+
+```bash
+python3 -m ioc_tool.main enrich 44d88612fea8a8f36de82e1278abb02f --only virustotal
+python3 -m ioc_tool.main enrich suspicious.example --only otx,urlscan --no-cache
+```
+
+Only the named sources are contacted. Every other source shows its last stored answer, and the score covers all of it.
+
 **Triage** — which of the indicators in this log matter? Local data only, nothing is sent
 
 ```bash

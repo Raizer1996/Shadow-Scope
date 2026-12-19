@@ -192,6 +192,7 @@ If pursuing one milestone at a time, these give the biggest SOC bang-per-buck:
 
 ## Done
 
+- [x] **`enrich --only`** (2026-12-19) — ask only the named sources; the others contribute their last stored answer and are not contacted, local checks always run, the composite covers all of it. `enrich.SOURCE_NAMES` is the list of names (a test keeps it equal to what the pipeline plans). CLI `--only`, MCP `enrich_ioc(only=)`; not on the dashboard or the REST API.
 - [x] **LLM checkbox only when a model is there** (2026-12-19, from the usage review) — `llm.state()` probes the Ollama model list; the dashboard hides "LLM verdict" unless the server answers and the configured model is installed. Kept on purpose: `--summary` and `summary=true`.
 - [x] **MCP `record` tool** (2026-12-19, from the usage review) — `record(ioc, verdict, note, case)` replaces `set_verdict`, `add_note` and `assign_case`; validates first, writes all or nothing, returns the indicator's current verdict, case and notes. Open: the review's "about eight tools" would also fold the read tools.
 - [x] **Whole-word search, deep opt-in** (2026-12-19, from the usage review) — a search word matches text as a whole word (SQLite function `ss_word` behind a `LIKE` pre-filter; `*` at an end lifts it), an indicator still by any part; the raw-source-text scan (`deep`) defaults to off in the dashboard, API and MCP.

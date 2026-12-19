@@ -320,3 +320,25 @@ def test_record_everything_in_one_call_and_nothing_on_bad_input(_seeded):
     out = mcp_server.record(ip, verdict="clear", note="was a test host")
     assert out["recorded"] == ["verdict cleared", "note"] and out["verdict"] is None
     assert sorted(n["body"] for n in out["notes"]) == ["second look", "was a test host"]
+
+
+# ---------------------------------------------------------------------------
+# enrich_ioc(only=...): named sources only
+# ---------------------------------------------------------------------------
+
+
+def test_enrich_ioc_only_is_passed_on_and_bad_names_stop_the_call(_isolated_db, monkeypatch):
+    seen: list[dict] = []
+
+    async def fake_async(value, ioc_type, **kwargs):
+        seen.append(kwargs)
+        return {"ioc": value, "type": ioc_type, "final_score": 0, "modules": {}, "only": kwargs.get("only")}
+
+    monkeypatch.setattr(mcp_server.enrich, "enrich_ioc_async", fake_async)
+    out = asyncio.run(mcp_server.enrich_ioc("203.0.113.10", only="vt, OTX"))
+    assert seen == [{"no_cache": False, "only": ["VirusTotal", "OTX"]}] and out["only"] == ["VirusTotal", "OTX"]
+
+    bad = asyncio.run(mcp_server.enrich_ioc("203.0.113.10", only="banana"))
+    assert "unknown source(s): banana" in bad["error"] and "VirusTotal" in bad["sources"]
+    asyncio.run(mcp_server.enrich_ioc("203.0.113.10"))
+    assert len(seen) == 2 and seen[1] == {"no_cache": False}        # a plain call is unchanged
