@@ -40,6 +40,14 @@ function App() {
   const [defang, setDefang] = useState(false);
   const [density, setDensity] = useState("normal");
   const [llm, setLlm] = useState(false);
+  // Is a local model server up? Until the answer is in, and when it is not,
+  // the summary checkbox is not shown: it could only produce nothing.
+  const [llmOk, setLlmOk] = useState(false);
+  useEffect(() => {
+    window.ssApi("GET", "/api/ui/sources")
+      .then(r => { const ok = !!(r && r.llm && r.llm.available); setLlmOk(ok); if (!ok) setLlm(false); })
+      .catch(() => {});
+  }, []);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [results, setResults] = useState([]);
   const [activeIocId, setActiveIocId] = useState(null);
@@ -396,7 +404,7 @@ function App() {
       {!booted && <BootScreen onDone={() => { try { sessionStorage.setItem("ss_booted", "1"); } catch (e) {} setBooted(true); }} />}
       <PatternDefs />
       <TopBar tab={tab} setTab={setTab} tabCounts={tabCounts} setSourcesOpen={setSourcesOpen} setHelpOpen={setHelpOpen} />
-      <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} enriching={enriching} prefill={prefill} />
+      <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} llmOk={llmOk} enriching={enriching} prefill={prefill} />
 
       <main className="main">
         {tab === "enrich" && <EnrichView ioc={activeIoc} fmt={fmt} llm={llm} results={results} setResults={setResults} setActiveIocId={setActiveIocId} disabledSources={disabledSources} setDisabledSources={setDisabledSources} onPivot={onPivot} onEnrich={onEnrich} enriching={enriching} clearRecentStrip={clearRecentStrip} pendingIoc={pendingIoc} streamProgress={streamProgress} />}
@@ -634,7 +642,7 @@ function ClockLive() {
 
 // ─────────── Input Bar ───────────
 
-function InputBar({ onEnrich, defang, setDefang, llm, setLlm, enriching, prefill }) {
+function InputBar({ onEnrich, defang, setDefang, llm, setLlm, llmOk, enriching, prefill }) {
   const [value, setValue] = useState("");
   const taRef = useRef(null);
   const submit = () => { onEnrich(value); };
@@ -696,7 +704,7 @@ function InputBar({ onEnrich, defang, setDefang, llm, setLlm, enriching, prefill
       />
       <div className="inputbar-controls">
         <label className="chk"><input type="checkbox" checked={defang} onChange={(e) => setDefang(e.target.checked)} /><span>defang</span></label>
-        <label className="chk"><input type="checkbox" checked={llm} onChange={(e) => setLlm(e.target.checked)} /><span>LLM verdict</span></label>
+        {llmOk && <label className="chk" title="Adds a short summary written by the local model (Ollama). One indicator at a time, no live progress."><input type="checkbox" checked={llm} onChange={(e) => setLlm(e.target.checked)} /><span>LLM verdict</span></label>}
         <input ref={fileRef} type="file" style={{ display: "none" }} onChange={(e) => { hashFile(e.target.files && e.target.files[0]); e.target.value = ""; }} />
         <button className="btn-outline" onClick={() => fileRef.current && fileRef.current.click()} disabled={enriching || (fileInfo && fileInfo.busy)}
                 title="Pick a file (or drop one on this bar). It is hashed inside the browser and never uploaded — only its SHA-256 is looked up.">

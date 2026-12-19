@@ -7,6 +7,67 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **MCP results carry a `context` line.** The compact `enrich_ioc` /
+  `enrich_many` / `extract_and_enrich` / `show_cached` result used to
+  say what the sources scored but not what the indicator *is*; that
+  took a `verbose=true` call (tens of kilobytes for an IP). It now has
+  one line with the dashboard's CONTEXT facts: city, country, network
+  and reverse name for an IP; registrar and age for a domain; file
+  name, type and size for a hash; CVSS, EPSS and KEV for a CVE; the
+  linked malware family. Host names in it are defanged with
+  `defang_output=true`. Built by `_synthesis.context_bits()`.
+- **`enrich --only <sources>`: ask just the sources you name.**
+  `shadowscope enrich <ioc> --only virustotal,otx` contacts only those
+  sources (a named scarce source is asked even when the spend rules
+  would hold it back). Every other source contributes its last stored
+  answer, whatever its age, and is not contacted; the checks done on
+  this machine (Tor, Feodo, SSLBL, KEV, URL and e-mail structure) always
+  run: they never send the indicator, though a stale public list may be
+  downloaded again. The score is computed over all of it, so a one-source refresh
+  never replaces the stored score with a one-source score. The result
+  lists the named sources under `only`. An unknown name stops the run
+  before any lookup. Also on the MCP tool: `enrich_ioc(only="...")`.
+- **Delete an indicator.** Until now a stored indicator could only lose
+  its source answers (`cache clear --ioc`); the row, its notes, verdict,
+  case membership, score history and watch entry stayed for good.
+  `shadowscope cache delete <ioc>` (asks first, `--yes` to skip), the
+  dashboard's Analyst section (**DELETE INDICATOR**, asks twice),
+  `DELETE /api/ui/ioc?ioc=` and the MCP tool `delete_ioc(ioc, confirm)`
+  (reports what would go until `confirm=true`) remove all of it in one
+  transaction. Block/allow list entries are rules about a pattern and
+  are kept. It cannot be undone.
+- **`shadowscope triage <file|->`: rank a pile of indicators from local
+  data only.** Paste a log, an alert or a report: every indicator is
+  counted, internal addresses and names are skipped, and the rest is
+  checked against your block/allow lists, the downloaded lists (Feodo,
+  SSLBL, Tor exits, CISA KEV), the offline URLhaus and ThreatFox feeds
+  and the cache. The top ten (`--top N`, `0` = all) come back ranked by
+  score and by how often they occur, each with one word: `block`
+  (score 60+), `watch` (20-59), `ignore` (allowlisted, or looked up
+  before and Safe) or `unknown` (no local data: not a clean bill), and
+  the evidence behind it. Nothing is sent, downloaded or written. Local
+  data that is missing or old is named in the summary instead of being
+  counted as "no hit". `--live` is the explicit second step: it looks
+  the shown indicators up at the providers and ranks again. Also
+  `--json`, `--defang`, and an MCP tool `triage(text)` (local only).
+- **`shadowscope feeds update` prepares all local data.** With no feed
+  named it now also refreshes the four small keyless lists (Feodo,
+  SSLBL, Tor exits, CISA KEV), which until now were only downloaded by
+  a live lookup; `feeds status` lists them too.
+- **Offline feeds.** The URLhaus and ThreatFox database dumps can be kept
+  on this machine (`core/feeds.py`, stored in `data/feeds.db`): URLhaus
+  `recent.csv` (URLs added in the past 30 days) and ThreatFox
+  `full.csv.zip` (every current indicator). `shadowscope feeds update`
+  downloads them, `shadowscope feeds status` shows what is there and how
+  old; the dashboard server and the MCP server keep them fresh in the
+  background (once a day, `SHADOWSCOPE_FEEDS=auto|manual|off`). When the
+  URLhaus or ThreatFox query API does not answer (no key, rate limit,
+  timeout, error) the lookup now reads the local copy instead of
+  reporting nothing; an API answer still wins. The download needs
+  `ABUSECH_AUTH_KEY`, which abuse.ch puts in the download address: that
+  address is never logged, stored or shown, and a failed update reports
+  a short reason only. Feed state is listed in `/api/ui/sources` and the
+  MCP `list_sources` tool.
 - **Dashboard deep link.** `http://127.0.0.1:8765/ui#ioc=<indicator>`
   opens that indicator's page from the local cache, so other tools can
   link straight to it (defanged values work). A link only reads: an
@@ -83,6 +144,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The dashboard's CONTEXT line never showed a domain's registrar.**
+  It read `core.registrar`; the value sits under `core.registration`.
+  The registration date now also falls back to VirusTotal's when WHOIS
+  has none. Asset version 148.
 - **Dashboard "CDN-fronted" chip** fired on any indicator whose raw
   payloads contained a provider's name anywhere, including a Tor exit
   whose pulses mentioned a CDN. It is now driven by the class labels.
@@ -119,6 +184,46 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Domain registration data comes over RDAP; WHOIS is the fallback.**
+  WHOIS on port 43 is plain text in a different layout per registry,
+  and does not pass a web proxy. The `WHOIS` source now asks the
+  domain's registry over RDAP (HTTPS + JSON), found through the IANA
+  bootstrap file (kept locally for a week), so the domain goes to its
+  own registry only. The record keeps its keys (`creation_date`,
+  `registrar`, `name_servers`, ...) and gains `source: "rdap"` and
+  `rdap_server`; dates are always naive-UTC ISO text. A registry's
+  "not found" is a no-hit. TLDs without an RDAP service, and a
+  registry whose service fails, still go through python-whois.
+  `SHADOWSCOPE_RDAP=off` restores WHOIS only.
+- **The dashboard's "LLM verdict" checkbox is shown only when it can
+  work.** Ticked without a model behind it, it switched the lookup to
+  the slower non-streaming path and added nothing. The server now asks
+  the configured Ollama server for its model list (`llm.state()`: one
+  short request, answer kept for a minute, no indicator or prompt sent)
+  and reports `{available, server, model}` in `/api/ui/sources`.
+  `available` needs both a server that answers and the configured
+  model (`OLLAMA_MODEL`) installed on it. The CLI's `--summary` and the
+  API's `summary=true` behave as before.
+- **MCP: one `record` tool in place of `set_verdict`, `add_note` and
+  `assign_case`.** `record(ioc, verdict, note, case)` writes down what
+  was concluded in one call: a verdict (or `clear`), a note, a case (or
+  `none` to take the indicator out of its case), any of them. With a
+  verdict the note is stored as its reason; on its own it is added to
+  the notes. Nothing is written when any part is not valid, and the
+  answer shows the indicator's verdict, case and notes as they now are.
+  The three old tools are removed: an MCP client or skill that names
+  them must switch to `record`.
+- **Search matches whole words, and the raw source text is opt-in.** A
+  three-letter word used to match almost every row: `tor` found
+  "vector", "monitor" and "history" anywhere in the stored provider
+  answers. A search word now matches text only as a whole word (`tor`
+  finds "Tor exit node" and `tor-exit`), while an indicator is still
+  found by any part of it (`113.70`). A `*` at either end lifts the
+  limit on that side (`emot*`, `*tor*`). `_`, `.` and `-` separate
+  words. Searching the raw text of every stored source answer (`deep`)
+  is now off unless asked for, in the dashboard (the **deep** pill),
+  `/api/ui/search` and the MCP tool `search_cache`; the indexed source
+  fields (malware family, registrar, tags) are always searched.
 - **Watch, Cases and Lists tabs hide while empty.** They sit under
   "+ MORE" until something is in them, and appear in the strip as soon
   as you watch an indicator, create a case or add a list entry. The
