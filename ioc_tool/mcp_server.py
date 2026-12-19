@@ -121,10 +121,36 @@ def _deep_opt(deep: bool) -> dict[str, Any]:
     return {"deep": True} if deep else {}
 
 
+def _context_line(result: dict[str, Any], *, defang_output: bool) -> str:
+    """Hosting, registration, age, links: the dashboard's CONTEXT line as one string."""
+    from ioc_tool.web import _synthesis  # lazy, like _ui_detail below
+    from ioc_tool.web.api import _synthesize_geo
+
+    raw = result.get("modules")
+    modules = raw if isinstance(raw, dict) else {}
+    ioc_type = str(result.get("type") or "")
+    try:
+        geo = _synthesize_geo(modules) if ioc_type == "ip" else None
+    except Exception:
+        geo = None
+    bits = _synthesis.context_bits(ioc_type, str(result.get("ioc") or ""), modules, geo)
+    if defang_output:
+        # Host names sit after these words; the rest is plain facts.
+        bits = [
+            f"{word} {defang.defang(rest)}" if word in ("rDNS", "host", "domain") and rest else bit
+            for bit in bits
+            for word, _, rest in [bit.partition(" ")]
+        ]
+    return " · ".join(bits)
+
+
 def _shape(result: dict[str, Any], *, defang_output: bool, verbose: bool = False) -> dict[str, Any]:
     """Add the tier label, compact the modules unless ``verbose``, optionally defang ``ioc``."""
     out = dict(result)
     out["risk_tier"] = score.result_tier(out)  # before compaction: it reads module data
+    context = _context_line(out, defang_output=defang_output)  # also needs the raw data
+    if context:
+        out["context"] = context
     if not verbose:
         out["modules"] = _compact_modules(out.get("modules") or {})
         # What the indicator is, as plain labels; the evidence is in verbose.
@@ -148,7 +174,9 @@ async def enrich_ioc(
 ) -> dict[str, Any]:
     """Enrich one IOC (IP / domain / URL / hash / CVE / ASN) across every applicable source.
 
-    Returns ``{ioc, type, modules: {Source: {score, detail}}, final_score, risk_tier}``.
+    Returns ``{ioc, type, modules: {Source: {score, detail}}, final_score, risk_tier}``,
+    plus ``context`` when there is something to say: one line of what the indicator is
+    (where it is hosted, registrar and age, file type, CVSS / EPSS / KEV, linked malware).
     When the result says ``degraded: true``, call this again **without** ``no_cache``:
     sources that answered are served from the 24 h cache and only the ones listed in
     ``unavailable`` are fetched again.

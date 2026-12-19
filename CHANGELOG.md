@@ -7,6 +7,15 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **MCP results carry a `context` line.** The compact `enrich_ioc` /
+  `enrich_many` / `extract_and_enrich` / `show_cached` result used to
+  say what the sources scored but not what the indicator *is*; that
+  took a `verbose=true` call (tens of kilobytes for an IP). It now has
+  one line with the dashboard's CONTEXT facts: city, country, network
+  and reverse name for an IP; registrar and age for a domain; file
+  name, type and size for a hash; CVSS, EPSS and KEV for a CVE; the
+  linked malware family. Host names in it are defanged with
+  `defang_output=true`. Built by `_synthesis.context_bits()`.
 - **`enrich --only <sources>`: ask just the sources you name.**
   `shadowscope enrich <ioc> --only virustotal,otx` contacts only those
   sources (a named scarce source is asked even when the spend rules
@@ -135,6 +144,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The dashboard's CONTEXT line never showed a domain's registrar.**
+  It read `core.registrar`; the value sits under `core.registration`.
+  The registration date now also falls back to VirusTotal's when WHOIS
+  has none. Asset version 148.
 - **Dashboard "CDN-fronted" chip** fired on any indicator whose raw
   payloads contained a provider's name anywhere, including a Tor exit
   whose pulses mentioned a CDN. It is now driven by the class labels.
