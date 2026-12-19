@@ -130,9 +130,11 @@ def _seeded(_isolated_db, monkeypatch):
 def test_analyst_tools_are_registered():
     names = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
     assert {
-        "search_cache", "related_indicators", "ioc_timeline", "report", "set_verdict",
-        "add_note", "list_cases", "assign_case", "watchlist", "user_list",
+        "search_cache", "related_indicators", "ioc_timeline", "report", "record",
+        "list_cases", "watchlist", "user_list", "delete_ioc", "triage",
     } <= names
+    # One tool records a conclusion; the three it replaced are gone.
+    assert not names & {"set_verdict", "add_note", "assign_case"}
 
 
 def test_search_cache(_seeded):
@@ -147,7 +149,7 @@ def test_tools_refuse_uncached_or_unsupported_input(_seeded):
     for tool in (mcp_server.related_indicators, mcp_server.ioc_timeline):
         assert tool("198.51.100.99")["cached"] is False
         assert "unsupported" in tool("not an ioc")["error"]
-    assert mcp_server.add_note("198.51.100.99", "x")["cached"] is False
+    assert mcp_server.record("198.51.100.99", note="x")["cached"] is False
 
 
 def test_related_timeline_and_report(_seeded):
@@ -164,21 +166,27 @@ def test_related_timeline_and_report(_seeded):
     assert "error" in mcp_server.report(case="nope")
 
 
-def test_verdict_note_case_roundtrip(_seeded):
-    assert mcp_server.set_verdict("203.0.113.10", "False Positive", "our scanner")["verdict"]["verdict"] == "false_positive"
-    assert "error" in mcp_server.set_verdict("203.0.113.10", "pwned")
-    assert mcp_server.set_verdict("203.0.113.10", "clear")["verdict"] is None
-    assert [n["body"] for n in mcp_server.add_note("203.0.113.10", "  blocked on fw ")["notes"]] == ["blocked on fw"]
-    assert "error" in mcp_server.add_note("203.0.113.10", "   ")
+def test_record_verdict_note_case_roundtrip(_seeded):
+    ip = "203.0.113.10"
+    out = mcp_server.record(ip, verdict="False Positive", note="our scanner")
+    assert out["recorded"] == ["verdict"]
+    assert (out["verdict"]["verdict"], out["verdict"]["note"]) == ("false_positive", "our scanner")
+    assert out["notes"] == [] and out["case"] is None           # with a verdict the note is its reason
 
-    assert mcp_server.assign_case("203.0.113.10", "op-nov") == {"ioc": "203.0.113.10", "case": "op-nov"}
+    assert mcp_server.record(ip, verdict="clear")["verdict"] is None
+    out = mcp_server.record(ip, note="  blocked on fw ")
+    assert out["recorded"] == ["note"] and [n["body"] for n in out["notes"]] == ["blocked on fw"]
+
+    out = mcp_server.record(ip, case="op-nov")
+    assert out["recorded"] == ["case"] and out["case"] == "op-nov"
     cases = mcp_server.list_cases()["cases"]
     assert cases == [{
         "case": "op-nov", "status": "open", "description": None, "max_score": 90,
-        "indicators": [{"ioc": "203.0.113.10", "type": "ip", "score": 90}],
+        "indicators": [{"ioc": ip, "type": "ip", "score": 90}],
     }]
     assert "# Case report: op-nov" in mcp_server.report(case="op-nov")["markdown"]
-    assert mcp_server.assign_case("203.0.113.10", "")["case"] is None
+    out = mcp_server.record(ip, case="none")
+    assert out["recorded"] == ["case removed"] and out["case"] is None
     # The case itself stays (empty) until deleted from the dashboard.
     assert mcp_server.list_cases()["cases"][0]["indicators"] == []
 
@@ -291,3 +299,24 @@ def test_delete_ioc_needs_confirm(_isolated_db):
     assert done["deleted"] is True and done["removed"]["notes"] == 1
     assert _db.get_ioc_id("203.0.113.10") is None
     assert mcp_server.delete_ioc("203.0.113.10", confirm=True)["cached"] is False
+
+
+def test_record_everything_in_one_call_and_nothing_on_bad_input(_seeded):
+    ip = "203.0.113.10"
+    out = mcp_server.record("203[.]0[.]113[.]10", verdict="malicious", note="c2 beacon in proxy log", case="  op   dec ")
+    assert out["recorded"] == ["verdict", "case"] and out["case"] == "op dec"
+    assert out["verdict"]["verdict"] == "malicious" and out["verdict"]["note"] == "c2 beacon in proxy log"
+
+    # A bad verdict stops the whole call: no note, no case change.
+    bad = mcp_server.record(ip, verdict="pwned", note="should not be stored", case="other")
+    assert "verdict must be one of" in bad["error"]
+    again = mcp_server.record(ip, note="second look")
+    assert [n["body"] for n in again["notes"]] == ["second look"] and again["case"] == "op dec"
+    assert again["verdict"]["verdict"] == "malicious"
+
+    assert "nothing to record" in mcp_server.record(ip)["error"]
+    assert "nothing to record" in mcp_server.record(ip, verdict=" ", note="  ", case=" ")["error"]
+    # Clearing a verdict with a note keeps the note as a free note.
+    out = mcp_server.record(ip, verdict="clear", note="was a test host")
+    assert out["recorded"] == ["verdict cleared", "note"] and out["verdict"] is None
+    assert sorted(n["body"] for n in out["notes"]) == ["second look", "was a test host"]

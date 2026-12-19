@@ -66,8 +66,8 @@ server = MCPServer(
         "for 24h; set no_cache=true to force a refetch. For a pile of indicators "
         "(a log, an alert, a report) call triage(text) first: it ranks them from "
         "local data only and sends nothing. The analyst tools "
-        "(search_cache, related_indicators, ioc_timeline, report, set_verdict, "
-        "add_note, list_cases, assign_case, watchlist, user_list) read and write "
+        "(search_cache, related_indicators, ioc_timeline, report, record, "
+        "list_cases, watchlist, user_list, delete_ioc) read and write "
         "only the local database and never call a provider; most need the IOC to "
         "have been enriched first."
     ),
@@ -448,40 +448,66 @@ def report(ioc: str = "", case: str = "") -> dict[str, Any]:
     return {"ioc": value, "markdown": report_mod.to_markdown(report_mod.ioc_report(ioc_id, value, ioc_type)[1])}
 
 
-@server.tool()
-def set_verdict(ioc: str, verdict: str, note: str = "") -> dict[str, Any]:
-    """Record the analyst's own verdict on a cached IOC (stored locally).
+def _case_of(ioc_id: int) -> str | None:
+    conn = database.get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT case_name FROM ioc_tags WHERE ioc_id = ? AND case_name IS NOT NULL AND case_name != '' LIMIT 1",
+            (ioc_id,),
+        ).fetchone()
+        return str(row[0]) if row else None
+    finally:
+        conn.close()
 
-    ``verdict``: malicious, suspicious, benign, false_positive — or ``clear``
-    to remove it. The verdict sits beside the computed score; it never
-    changes the score.
+
+@server.tool()
+def record(ioc: str, verdict: str = "", note: str = "", case: str = "") -> dict[str, Any]:
+    """Record what was concluded about a stored indicator (local database only).
+
+    Give any of: ``verdict`` (malicious, suspicious, benign, false_positive,
+    or ``clear`` to remove it), ``note`` (free text) and ``case`` (a case
+    name, created if new; ``none`` takes the indicator out of its case).
+    With a verdict the note is stored as the reason for it; on its own it
+    is added to the indicator's notes. A verdict sits beside the computed
+    score and never changes it. Nothing is written when any part is not
+    valid. Returns the indicator's verdict, case and notes as they now are.
     """
     found = _cached(ioc)
     if isinstance(found, dict):
         return found
     ioc_id, value, _ = found
     wanted = verdict.strip().lower().replace(" ", "_")
+    body = note.strip()
+    case_name = " ".join(case.split())[:80]
+    if wanted and wanted != "clear" and wanted not in database.VERDICTS:
+        return {"error": f"verdict must be one of: {', '.join(database.VERDICTS)}, clear", "ioc": value}
+    if not (wanted or body or case_name):
+        return {"error": "nothing to record: give a verdict, a note or a case", "ioc": value}
+
+    done: list[str] = []
     if wanted == "clear":
         database.set_verdict(ioc_id, None)
-    elif wanted in database.VERDICTS:
-        database.set_verdict(ioc_id, wanted, note.strip()[:1000] or None)
-    else:
-        return {"error": f"verdict must be one of: {', '.join(database.VERDICTS)}, clear"}
-    return {"ioc": value, "verdict": database.get_verdict(ioc_id)}
-
-
-@server.tool()
-def add_note(ioc: str, note: str) -> dict[str, Any]:
-    """Attach a free-text note to a cached IOC (stored locally)."""
-    found = _cached(ioc)
-    if isinstance(found, dict):
-        return found
-    ioc_id, value, _ = found
-    body = note.strip()[:2000]
-    if not body:
-        return {"error": "empty note"}
-    database.add_note(ioc_id, body)
-    return {"ioc": value, "notes": database.list_notes(ioc_id)}
+        done.append("verdict cleared")
+    elif wanted:
+        database.set_verdict(ioc_id, wanted, body[:1000] or None)
+        done.append("verdict")
+    if body and (not wanted or wanted == "clear"):
+        database.add_note(ioc_id, body[:2000])
+        done.append("note")
+    if case_name.lower() == "none":
+        database.set_ioc_case(value, None)
+        done.append("case removed")
+    elif case_name:
+        database.upsert_case(case_name)
+        database.set_ioc_case(value, case_name)
+        done.append("case")
+    return {
+        "ioc": value,
+        "recorded": done,
+        "verdict": database.get_verdict(ioc_id),
+        "case": _case_of(ioc_id),
+        "notes": database.list_notes(ioc_id),
+    }
 
 
 @server.tool()
@@ -521,20 +547,6 @@ def list_cases() -> dict[str, Any]:
             "indicators": [{"ioc": m["value"], "type": m["type"], "score": m.get("last_score")} for m in members],
         })
     return {"cases": cases}
-
-
-@server.tool()
-def assign_case(ioc: str, case: str) -> dict[str, Any]:
-    """Put a cached IOC into a case (created if new). Empty ``case`` removes it from its case."""
-    found = _cached(ioc)
-    if isinstance(found, dict):
-        return found
-    _, value, _ = found
-    name = " ".join(case.split())[:80]
-    if name:
-        database.upsert_case(name)
-    database.set_ioc_case(value, name or None)
-    return {"ioc": value, "case": name or None}
 
 
 @server.tool()

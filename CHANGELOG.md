@@ -160,6 +160,15 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **MCP: one `record` tool in place of `set_verdict`, `add_note` and
+  `assign_case`.** `record(ioc, verdict, note, case)` writes down what
+  was concluded in one call: a verdict (or `clear`), a note, a case (or
+  `none` to take the indicator out of its case), any of them. With a
+  verdict the note is stored as its reason; on its own it is added to
+  the notes. Nothing is written when any part is not valid, and the
+  answer shows the indicator's verdict, case and notes as they now are.
+  The three old tools are removed: an MCP client or skill that names
+  them must switch to `record`.
 - **Search matches whole words, and the raw source text is opt-in.** A
   three-letter word used to match almost every row: `tor` found
   "vector", "monitor" and "history" anywhere in the stored provider
