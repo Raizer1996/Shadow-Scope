@@ -144,6 +144,18 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **SSLBL list never downloaded.** The module asked abuse.ch for
+  `sslblacklist.json`, a file that does not exist (404), so the list of
+  malicious TLS certificates was never on disk: a listed SHA-1 scored
+  nothing, `feeds status` said "not downloaded", triage reported the gap,
+  and every SHA-1 lookup tried the download again. abuse.ch publishes
+  that list as CSV only. `modules/sslbl.py` now downloads
+  `sslblacklist.csv`, parses it (`parse_csv`) and keeps it in the same
+  local file and shape as before, so scoring, triage and `feeds` need no
+  change. An empty or unreadable answer no longer replaces a good list,
+  and the file is written in one step. The certificate list does not say
+  which server a certificate was seen on, so `dst_ip` / `dst_port` stay
+  empty.
 - **Internal indicators are never sent to a provider.** A private,
   loopback, link-local or CGNAT address, a single-label host, or a name
   under `.local` / `.corp` / `.lan` / `.internal` / `.home.arpa` used to be

@@ -192,6 +192,7 @@ If pursuing one milestone at a time, these give the biggest SOC bang-per-buck:
 
 ## Done
 
+- [x] **SSLBL list download fixed** (2026-12-19) — the module asked for a JSON file abuse.ch never served (404), so the certificate list was never on disk. It now downloads `sslblacklist.csv`, parses it and keeps the same local file; a bad answer no longer replaces a good list.
 - [x] **WHOIS → RDAP** (2026-12-19, from the usage review) — `modules/rdap.py`: registry lookup over HTTPS via the IANA bootstrap table, answer mapped onto the WHOIS record's keys; python-whois stays as the fallback for TLDs without RDAP. `SHADOWSCOPE_RDAP=off` to skip.
 - [x] **MCP `context` line** (2026-12-19, from the usage review) — the compact MCP result carries the dashboard's CONTEXT facts as one string, so "what is this" no longer needs `verbose=true`. `web/_synthesis.py` `context_bits()` + `families()`. Also fixed: the dashboard line never showed a domain's registrar.
 - [x] **`enrich --only`** (2026-12-19) — ask only the named sources; the others contribute their last stored answer and are not contacted, local checks always run, the composite covers all of it. `enrich.SOURCE_NAMES` is the list of names (a test keeps it equal to what the pipeline plans). CLI `--only`, MCP `enrich_ioc(only=)`; not on the dashboard or the REST API.
