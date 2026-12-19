@@ -70,7 +70,18 @@ from ..modules import (
 from ..modules import (
     asn as asn_mod,
 )
-from . import allowlist, classify, database, heuristics, http, parser, score, urlinfo, userlists
+from . import (
+    allowlist,
+    classify,
+    database,
+    heuristics,
+    http,
+    parser,
+    ratelimit,
+    score,
+    urlinfo,
+    userlists,
+)
 
 # Per-call ``--no-cache`` toggle — propagates from enrich_ioc{,_async}
 # into _run_source via a ContextVar so we don't have to thread the flag
@@ -78,6 +89,39 @@ from . import allowlist, classify, database, heuristics, http, parser, score, ur
 # preserves the active context for the worker thread, so a value set in
 # the orchestrator is visible to the source worker without any glue.
 no_cache_ctx: ContextVar[bool] = ContextVar("no_cache_ctx", default=False)
+
+# Spend order. Some buckets are scarce (VirusTotal: 4 requests a minute), so
+# in a batch the order decides which indicators get an answer and which come
+# back ``rate_limited``. Lower goes first:
+#
+#   hash, URL   the payload and the link: where one scarce lookup most often
+#               settles the question, and what free sources cover least
+#   IP          well covered by free reputation sources (AbuseIPDB, GreyNoise)
+#   e-mail      scored through its domain
+#   domain      bare domains last: a URL already brings its host along
+#
+# The same number orders a batch (``enrich_many_async``) and the queue at an
+# empty bucket (``ratelimit.priority_ctx``). A URL's host and an e-mail's
+# domain are looked up inside the parent's run and inherit its priority.
+SPEND_PRIORITY: dict[str, int] = {'hash': 0, 'url': 0, 'ip': 1, 'email': 2, 'domain': 3}
+_SPEND_PRIORITY_OTHER = 4   # CVE, ASN: none of their sources is scarce
+
+# ``--wait``: how long one request may queue for a token.
+DEFAULT_WAIT_S = 900.0
+# Head start each priority group gets over the next when a plain batch fans
+# out. Worker threads race to the bucket, so without it "started first" does
+# not reliably mean "reached VirusTotal's four free tokens first".
+_SPEND_STAGGER_S = 0.05
+# In wait mode a batch runs this many indicators at a time. Each waiting
+# request holds a worker thread, so an unbounded fan-out would park the whole
+# thread pool behind VirusTotal and stall the free sources too. Matches
+# VirusTotal's 4 a minute.
+_WAIT_CONCURRENCY = 4
+
+
+def spend_priority(ioc_type: str) -> int:
+    """Where ``ioc_type`` stands in the queue for scarce sources (lower first)."""
+    return SPEND_PRIORITY.get(ioc_type, _SPEND_PRIORITY_OTHER)
 
 
 # Cache TTL — how long a cached row is considered fresh before we refetch.
@@ -293,6 +337,15 @@ def _run_source(
       to the cache so subsequent calls without the flag benefit from the
       new row.
     """
+    if _left_out(display_name):
+        # ``only`` named other sources: this one is not asked. Its last
+        # stored answer still counts, whatever its age, so the composite
+        # stays the whole picture rather than the named sources alone.
+        stored = database.get_latest_enrichment(ioc_id, source_key)
+        if not stored:
+            return None
+        return (display_name, json.loads(stored['data']), stored['score'], not info_only)
+
     if not (no_cache or no_cache_ctx.get()):
         cached = database.get_latest_enrichment(ioc_id, source_key)
         if cached and not should_refresh(cached['timestamp']):
@@ -323,6 +376,295 @@ def _run_source(
 
     database.add_enrichment(ioc_id, source_key, data, source_score)
     return (display_name, data, source_score, not info_only)
+
+
+# ---------------------------------------------------------------------------
+# Source tiers: scarce sources are asked only when it can change the answer
+# ---------------------------------------------------------------------------
+#
+#   tier 0   local: cache, own blocklist, downloaded lists (Tor, Feodo, KEV)
+#   tier 1   generous APIs: everything not named below
+#   tier 2   scarce: a quota small enough that a day's lookups can use it up
+#
+# Tiers 0 and 1 always run. A tier-2 source is asked only when its answer can
+# still matter, or when the caller asks for everything (``deep``). A fresh
+# cached answer is tier 0 whatever its source: it is always used.
+#
+# The two kinds of scarce source need different rules:
+#
+#   judge     gives a score. The composite is monotone (more evidence never
+#             lowers it), so once the free sources put an indicator in the
+#             top tier the scarce judge cannot change the verdict.
+#   context   describes (ports, banners, certificates), never scores. Worth
+#             its quota only for an indicator somebody will investigate.
+SCARCE_SOURCES: dict[str, str] = {
+    'virustotal': 'judge',      # 4 a minute, 500 a day on the free tier
+    'censys': 'context',        # 250 a month on the free tier
+}
+_SETTLED_SCORE = next(floor for floor, label in score.RISK_TIERS if label == 'Critical')
+_WORTH_CONTEXT_SCORE = next(floor for floor, label in score.RISK_TIERS if label == 'Medium')
+
+# A scarce judge waits this long for the free sources, then is asked anyway:
+# one slow free source must not hold the whole lookup back.
+_JUDGE_GRACE_S = 5.0
+
+# Per-call "ask every source" switch (``--deep``, ``deep=true``).
+deep_ctx: ContextVar[bool] = ContextVar("deep_ctx", default=False)
+# Scarce sources not asked during the current indicator's run:
+# ``{display_name: reason}``. Fresh per indicator; ``None`` outside a run.
+held_ctx: ContextVar[dict[str, str] | None] = ContextVar("held_ctx", default=None)
+
+
+def spend_policy() -> str:
+    """``staged`` (default) or ``full``, from ``SPEND_POLICY``.
+
+    ``full`` asks every source at once, as before source tiers existed.
+    """
+    return 'full' if os.getenv("SPEND_POLICY", "").strip().lower() == 'full' else 'staged'
+
+
+def _staging_enabled() -> bool:
+    # With ``only`` the caller named the sources to ask: nothing is held back.
+    return spend_policy() == 'staged' and not deep_ctx.get() and only_ctx.get() is None
+
+
+# ---------------------------------------------------------------------------
+# ``only``: ask the named sources, take the rest from the cache
+# ---------------------------------------------------------------------------
+
+# Every source a lookup can run, by the name results carry.
+SOURCE_NAMES: tuple[str, ...] = (
+    'VirusTotal', 'AbuseIPDB', 'TOR', 'Shodan', 'IPQS', 'IPinfo', 'rDNS', 'PDNS', 'Censys',
+    'AbstractAPI', 'GreyNoise', 'URLhaus', 'ThreatFox', 'OTX', 'URLscan', 'Pulsedive',
+    'MalwareBazaar', 'URL', 'Email', 'YARAify', 'Feodo', 'SSLBL', 'crt.sh', 'WHOIS', 'ASN',
+    'NVD', 'EPSS', 'KEV',
+)
+# Checked on this machine (downloaded lists, the indicator's own shape). The
+# indicator never leaves it; at most a public list is downloaded again. So
+# ``only`` never switches them off.
+LOCAL_SOURCES = frozenset({'TOR', 'Feodo', 'SSLBL', 'KEV', 'URL', 'Email'})
+_SOURCE_ALIASES = {'vt': 'VirusTotal', 'crtsh': 'crt.sh', 'bazaar': 'MalwareBazaar'}
+
+# The sources named for the current call, lower-cased; ``None`` = all of them.
+only_ctx: ContextVar[frozenset[str] | None] = ContextVar("only_ctx", default=None)
+
+
+def resolve_only(names: Any) -> tuple[list[str], list[str]]:
+    """``(known source names, names nobody knows)`` from a list or a comma-separated string."""
+    if isinstance(names, str):
+        names = names.split(',')
+    by_lower = {name.lower(): name for name in SOURCE_NAMES}
+    known: list[str] = []
+    unknown: list[str] = []
+    for raw in names or ():
+        word = str(raw).strip()
+        if not word:
+            continue
+        name = by_lower.get(_SOURCE_ALIASES.get(word.lower(), word).lower())
+        if name is None:
+            unknown.append(word)
+        elif name not in known:
+            known.append(name)
+    return known, unknown
+
+
+def _left_out(display_name: str) -> bool:
+    """True when ``only`` is set and this source was not named (and is not local)."""
+    only = only_ctx.get()
+    return only is not None and display_name not in LOCAL_SOURCES and display_name.lower() not in only
+
+
+def _cached_source(
+    ioc_id: int, source_key: str, display_name: str, info_only: bool,
+) -> _SourceResult | None:
+    """The fresh cached answer of one source, or ``None``. Never fetches."""
+    if no_cache_ctx.get():
+        return None
+    cached = database.get_latest_enrichment(ioc_id, source_key)
+    if cached and not should_refresh(cached['timestamp']):
+        return (display_name, json.loads(cached['data']), cached['score'], not info_only)
+    return None
+
+
+class _SpendTurns:
+    """Batch-wide: scarce requests reach the rate limiter in spend order.
+
+    The limiter serves its *queue* by priority, but a bucket that still has
+    tokens serves whoever arrives first, and with source tiers an indicator
+    arrives only once its free sources are done. Without this, the first
+    tokens of a batch would go to the indicators with the fastest free
+    sources, not to the ones :data:`SPEND_PRIORITY` puts first.
+
+    Every indicator of the batch holds one turn. A scarce judge may go to
+    the limiter once every indicator of a higher rank has decided: asked,
+    answered from cache, held back, or finished.
+    """
+
+    def __init__(self, priorities: list[int]) -> None:
+        self._open: dict[int, int] = {}
+        for priority in priorities:
+            self._open[priority] = self._open.get(priority, 0) + 1
+        self._waiters: list[asyncio.Future[None]] = []
+
+    def turn(self, priority: int) -> _SpendTurn:
+        return _SpendTurn(self, priority)
+
+    def _blocked(self, priority: int) -> bool:
+        return any(count > 0 for rank, count in self._open.items() if rank < priority)
+
+    def _decided(self, priority: int) -> None:
+        self._open[priority] = self._open.get(priority, 0) - 1
+        waiters, self._waiters = self._waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
+
+    async def _wait(self, priority: int) -> None:
+        waited = False
+        while self._blocked(priority):
+            waited = True
+            waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._waiters.append(waiter)
+            await waiter
+        if waited and _SPEND_STAGGER_S > 0:
+            # The rank above has only just started its request: give its
+            # worker thread time to reach the bucket first.
+            await asyncio.sleep(_SPEND_STAGGER_S)
+
+
+class _SpendTurn:
+    """One indicator's place in a batch's spend order. ``release`` is idempotent."""
+
+    def __init__(self, turns: _SpendTurns, priority: int) -> None:
+        self._turns = turns
+        self._priority = priority
+        self._released = False
+
+    async def wait(self) -> None:
+        await self._turns._wait(self._priority)
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            self._turns._decided(self._priority)
+
+
+# The current indicator's turn in a batch; ``None`` for a single lookup.
+turn_ctx: ContextVar[_SpendTurn | None] = ContextVar("turn_ctx", default=None)
+
+
+class _SpendGate:
+    """Holds one indicator's scarce sources back until the free ones have spoken.
+
+    Lives on the event loop: all state changes happen between awaits, so no
+    lock is needed. Every watched task reports in a ``finally``, so a
+    cancelled or crashed source can never leave a scarce one waiting.
+    """
+
+    def __init__(self, value: str, ioc_type: str) -> None:
+        self._scores: list[tuple[str, int]] = []
+        self._judges_left = 0           # free sources that give a score
+        self._scarce_judges_left = 0
+        self._sealed = False
+        self._waiters: list[asyncio.Future[None]] = []
+        self._turn = turn_ctx.get()
+        with contextlib.suppress(Exception):
+            if userlists.block_hit(value, ioc_type) is not None:
+                self._scores.append((userlists.BLOCK_SOURCE, 100))
+
+    def interim(self) -> int:
+        """Composite of what has answered so far. Only ever rises."""
+        return int(score.calculate_final_risk(self._scores)) if self._scores else 0
+
+    def seal(self) -> None:
+        """No more sources will be added."""
+        self._sealed = True
+        self._wake()
+
+    def free(self, name: str, coro: Any) -> Any:
+        """Watch a tier 0-1 source. Descriptive ones never score: not waited for."""
+        if name in score.DESCRIPTIVE_MODULES:
+            return coro
+        self._judges_left += 1
+        return self._watch(coro)
+
+    def scarce(self, name: str, kind: str, cached: Callable[[], Any], run: Callable[[], Any]) -> Any:
+        judge = kind == 'judge'
+        if judge:
+            self._scarce_judges_left += 1
+        return self._scarce(name, judge, cached, run)
+
+    async def _watch(self, coro: Any) -> Any:
+        item: Any = None
+        try:
+            item = await coro
+            return item
+        finally:
+            self._judges_left -= 1
+            self._note(item)
+
+    async def _scarce(self, name: str, judge: bool, cached: Callable[[], Any], run: Callable[[], Any]) -> Any:
+        item: Any = None
+        turn = self._turn if judge else None
+        try:
+            item = await asyncio.to_thread(cached)
+            if item is None:
+                reason = await self._verdict(judge)
+                if reason is not None:
+                    ledger = held_ctx.get()
+                    if ledger is not None:
+                        ledger[name] = reason
+                    return None
+                if turn is not None:
+                    await turn.wait()
+                request = asyncio.ensure_future(run())
+                if turn is not None:
+                    turn.release()
+                item = await request
+            return item
+        finally:
+            if turn is not None:
+                turn.release()
+            if judge:
+                self._scarce_judges_left -= 1
+            self._note(item)
+
+    async def _verdict(self, judge: bool) -> str | None:
+        """``None``: ask the source. Otherwise why it is not asked."""
+        if judge:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    self._until(lambda: self.interim() >= _SETTLED_SCORE or (self._sealed and self._judges_left <= 0)),
+                    _JUDGE_GRACE_S,
+                )
+            current = self.interim()
+            if current >= _SETTLED_SCORE:
+                return f"already Critical ({current}) on the free sources"
+            return None
+        await self._until(lambda: self.interim() >= _WORTH_CONTEXT_SCORE or (
+            self._sealed and self._judges_left <= 0 and self._scarce_judges_left <= 0
+        ))
+        current = self.interim()
+        if current >= _WORTH_CONTEXT_SCORE:
+            return None
+        return f"score {current} is below Medium"
+
+    def _note(self, item: Any) -> None:
+        if isinstance(item, tuple) and len(item) == 4 and item[3]:
+            self._scores.append((item[0], int(item[2] or 0)))
+        self._wake()
+
+    def _wake(self) -> None:
+        waiters, self._waiters = self._waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
+
+    async def _until(self, ready: Callable[[], bool]) -> None:
+        while not ready():
+            waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._waiters.append(waiter)
+            await waiter
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +882,9 @@ async def enrich_ioc_async(
     ioc_type: str,
     *,
     no_cache: bool = False,
+    wait: float | None = None,
+    deep: bool = False,
+    only: Any = None,
 ) -> dict:
     """Run every applicable enrichment source for ``value`` in parallel.
 
@@ -551,22 +896,58 @@ async def enrich_ioc_async(
 
     Set ``no_cache=True`` to force a fresh fetch from every source,
     bypassing the SQLite cache.
+
+    ``wait`` (seconds) lets each request queue that long for its turn at a
+    rate-limited source instead of the default 30 s, so the result comes
+    back complete rather than ``degraded``.
+
+    ``deep=True`` asks the scarce sources too, whatever the free ones said
+    (see ``SCARCE_SOURCES``); by default they are asked only when their
+    answer can still matter, and the ones left out are listed under
+    ``held``.
+
+    ``only`` (source names, see ``SOURCE_NAMES``) asks just those sources.
+    Every other one contributes its last stored answer, whatever its age,
+    and is never contacted; local checks (``LOCAL_SOURCES``) always run. The
+    composite is computed over all of it, and the result lists the named
+    sources under ``only``. Unknown names raise ``ValueError``.
     """
+    named: list[str] = []
+    if only:
+        named, unknown = resolve_only(only)
+        if unknown or not named:
+            raise ValueError(
+                f"unknown source(s): {', '.join(unknown) or '(none given)'}; known: {', '.join(SOURCE_NAMES)}"
+            )
     # Opportunistic cache janitor — bounded to one age-prune per process per
     # workspace per day. Silent on failure so this can't break enrichment.
     maybe_auto_prune()
 
     no_cache_token = no_cache_ctx.set(no_cache) if no_cache else None
+    priority_token = ratelimit.priority_ctx.set(spend_priority(ioc_type))
+    patience_token = http.patience_ctx.set(float(wait)) if wait and wait > 0 else None
+    deep_token = deep_ctx.set(True) if deep else None
+    only_token = only_ctx.set(frozenset(name.lower() for name in named)) if named else None
     # Fresh rate-limit ledger for this fan-out. Any module hitting a 429
     # via core.http will record its source key here; the failover hook
     # in _enrich_ioc_inner reads the ledger after gather.
     ledger_token = http.rate_limited_ctx.set(set())
     failures_token = http.failures_ctx.set({})
     try:
-        return await _enrich_ioc_inner(value, ioc_type)
+        result = await _enrich_ioc_inner(value, ioc_type)
+        if named and isinstance(result, dict):
+            result['only'] = named
+        return result
     finally:
         http.rate_limited_ctx.reset(ledger_token)
         http.failures_ctx.reset(failures_token)
+        ratelimit.priority_ctx.reset(priority_token)
+        if only_token is not None:
+            only_ctx.reset(only_token)
+        if deep_token is not None:
+            deep_ctx.reset(deep_token)
+        if patience_token is not None:
+            http.patience_ctx.reset(patience_token)
         if no_cache_token is not None:
             no_cache_ctx.reset(no_cache_token)
 
@@ -660,11 +1041,16 @@ async def _with_url_host(result: dict, ioc_id: int) -> dict:
     }
     final_score = max(int(result.get('final_score') or 0), host_score)
     unavailable = {**(host_result.get('unavailable') or {}), **(result.get('unavailable') or {})}
+    # Scarce sources not asked for the host count for the URL too: its
+    # score leans on the host's.
+    held = {**(host_result.get('held') or {}), **(result.get('held') or {})}
     if own_ok and not host_result.get('degraded'):
         with contextlib.suppress(Exception):
             database.update_last_score(ioc_id, final_score, score.SCORE_VERSION)
     with contextlib.suppress(Exception):
         database.set_last_unavailable(ioc_id, unavailable)
+    with contextlib.suppress(Exception):
+        database.set_last_held(ioc_id, held)
     return _stamp_derived({
         **result,
         'modules': modules,
@@ -672,6 +1058,7 @@ async def _with_url_host(result: dict, ioc_id: int) -> dict:
         'via_host': host,
         'degraded': bool(unavailable),
         'unavailable': unavailable,
+        'held': held,
     }, ioc_id)
 
 
@@ -701,11 +1088,14 @@ async def _with_email_domain(result: dict, ioc_id: int) -> dict:
     ]
     final_score = score.calculate_final_risk(scores)
     unavailable = {**(dom.get('unavailable') or {}), **(result.get('unavailable') or {})}
+    held = {**(dom.get('held') or {}), **(result.get('held') or {})}
     if not dom.get('degraded') and not result.get('degraded'):
         with contextlib.suppress(Exception):
             database.update_last_score(ioc_id, final_score, score.SCORE_VERSION)
     with contextlib.suppress(Exception):
         database.set_last_unavailable(ioc_id, unavailable)
+    with contextlib.suppress(Exception):
+        database.set_last_held(ioc_id, held)
     return _stamp_derived({
         **result,
         'modules': modules,
@@ -713,6 +1103,7 @@ async def _with_email_domain(result: dict, ioc_id: int) -> dict:
         'via_domain': domain,
         'degraded': bool(unavailable),
         'unavailable': unavailable,
+        'held': held,
     }, ioc_id)
 
 
@@ -737,20 +1128,24 @@ async def _enrich_ioc_inner(value: str, ioc_type: str) -> dict:
         }
 
     ioc_id = database.add_or_update_ioc(value, ioc_type)
-    tasks, planned_sources = _build_enrich_tasks(value, ioc_type, ioc_id)
+    # A fresh "not asked" ledger for this indicator. A URL's host and an
+    # e-mail's domain run through here again and get their own.
+    held_token = held_ctx.set({})
+    try:
+        tasks, planned_sources = _build_enrich_tasks(value, ioc_type, ioc_id)
 
-    raw_results = await asyncio.gather(
-        *(coro for _, coro in tasks), return_exceptions=True,
-    )
-    results, scores, unavailable = _collect_raw_results(raw_results)
+        raw_results = await asyncio.gather(
+            *(coro for _, coro in tasks), return_exceptions=True,
+        )
+        results, scores, unavailable = _collect_raw_results(raw_results)
+        final = _finalize_enrich(
+            value, ioc_type, ioc_id, results, scores, planned_sources,
+            unavailable=unavailable, defer_score=ioc_type == 'url',
+        )
+    finally:
+        held_ctx.reset(held_token)
     if ioc_type == 'email':
-        return await _with_email_domain(_finalize_enrich(
-            value, ioc_type, ioc_id, results, scores, planned_sources, unavailable=unavailable,
-        ), ioc_id)
-    final = _finalize_enrich(
-        value, ioc_type, ioc_id, results, scores, planned_sources,
-        unavailable=unavailable, defer_score=ioc_type == 'url',
-    )
+        return await _with_email_domain(final, ioc_id)
     if ioc_type == 'url':
         return await _with_url_host(final, ioc_id)
     return final
@@ -778,18 +1173,36 @@ def _build_enrich_tasks(
     """
     tasks: list[tuple[str, Any]] = []
     planned_sources: set[str] = set()
+    # Source tiers: with staging on, scarce sources wait for the free ones.
+    gate = _SpendGate(value, ioc_type) if _staging_enabled() else None
 
     def _add(name: str, coro: Any) -> None:
-        tasks.append((name, coro))
+        tasks.append((name, gate.free(name, coro) if gate is not None else coro))
+
+    def _add_scarce(name: str, source_key: str, run: Callable[[], Any], *, info_only: bool = False) -> None:
+        if gate is None:
+            tasks.append((name, run()))
+            return
+        tasks.append((name, gate.scarce(
+            name, SCARCE_SOURCES[source_key],
+            lambda: _cached_source(ioc_id, source_key, name, info_only), run,
+        )))
 
     # --- VirusTotal — all IOC types ---
     # Source key comes from the module constant so a rename in
     # ``modules/vt.py`` propagates here without a silent miss in the
-    # failover ledger check below.
-    _add('VirusTotal', asyncio.to_thread(
-        _run_source, ioc_id, vt._SOURCE, 'VirusTotal',
-        _vt_fetcher(value, ioc_type), _vt_scorer,
-    ))
+    # failover ledger check below. Scarce (tier 2) for the types it covers;
+    # for the rest its fetcher answers ``None`` without a request.
+    def _vt_task() -> Any:
+        return asyncio.to_thread(
+            _run_source, ioc_id, vt._SOURCE, 'VirusTotal',
+            _vt_fetcher(value, ioc_type), _vt_scorer,
+        )
+
+    if ioc_type in ('ip', 'domain', 'url', 'hash'):
+        _add_scarce('VirusTotal', vt._SOURCE, _vt_task)
+    else:
+        _add('VirusTotal', _vt_task())
     planned_sources.add(vt._SOURCE)
 
     # --- AbuseIPDB — IP only ---
@@ -855,14 +1268,16 @@ def _build_enrich_tasks(
         ))
 
     # --- Censys Hosts v2 — IP only (info-only; deeper banners, JARM, cert chain, OS) ---
+    # Scarce (tier 2, 250 lookups a month): fetched for an IP that scores
+    # Medium or higher, or on a deep lookup.
     if ioc_type == 'ip':
-        _add('Censys', asyncio.to_thread(
+        _add_scarce('Censys', 'censys', lambda: asyncio.to_thread(
             _run_source, ioc_id, 'censys', 'Censys',
             lambda: censys.host_lookup(value),
             None,
             info_only=True,
             cache_filter=_shodan_filter,
-        ))
+        ), info_only=True)
 
     # --- AbstractAPI — IP only (anonymisation flags) ---
     if ioc_type == 'ip':
@@ -1018,6 +1433,8 @@ def _build_enrich_tasks(
             score.calculate_kev_score,
         ))
 
+    if gate is not None:
+        gate.seal()
     return tasks, planned_sources
 
 
@@ -1144,6 +1561,9 @@ def _finalize_enrich(
     opinion_missing = any(u.contributes for u in unavailable)
     with contextlib.suppress(Exception):
         database.set_last_unavailable(ioc_id, {u.display_name: u.reason for u in unavailable})
+    held = dict(held_ctx.get() or {})
+    with contextlib.suppress(Exception):
+        database.set_last_held(ioc_id, held)
     if not opinion_missing and not defer_score:
         with contextlib.suppress(Exception):
             database.update_last_score(ioc_id, final_score, score.SCORE_VERSION)
@@ -1155,6 +1575,9 @@ def _finalize_enrich(
         'score_version': score.SCORE_VERSION,
         'degraded': bool(unavailable),
         'unavailable': {u.display_name: u.reason for u in unavailable},
+        # Scarce sources not asked, to save quota (source tiers). Not a
+        # failure: the result is complete for the verdict it gives.
+        'held': held,
     }
     if defer_score:
         shaped['_score_ok'] = not opinion_missing
@@ -1166,6 +1589,7 @@ async def enrich_ioc_stream(
     ioc_type: str,
     *,
     no_cache: bool = False,
+    deep: bool = False,
 ):
     """Stream per-source enrichment events as each completes.
 
@@ -1176,6 +1600,8 @@ async def enrich_ioc_stream(
       — emitted once at start.
     * ``{'event': 'module', 'name': ..., 'entry': {'score': int, 'data': dict}}``
       — emitted as each source completes (or never, on soft-fail).
+    * ``{'event': 'skipped', 'name': ...}`` — the source had nothing, did
+      not answer (``reason``), or was not asked to save quota (``held``).
     * ``{'event': 'final', 'result': <shaped enrichment dict>}``
       — emitted once after all sources resolved + heuristics + composite.
 
@@ -1186,6 +1612,10 @@ async def enrich_ioc_stream(
     no_cache_token = no_cache_ctx.set(no_cache) if no_cache else None
     ledger_token = http.rate_limited_ctx.set(set())
     failures_token = http.failures_ctx.set({})
+    priority_token = ratelimit.priority_ctx.set(spend_priority(ioc_type))
+    deep_token = deep_ctx.set(True) if deep else None
+    held_ledger: dict[str, str] = {}
+    held_token = held_ctx.set(held_ledger)
     try:
         value = parser.normalize_value(value, ioc_type)
 
@@ -1241,8 +1671,12 @@ async def enrich_ioc_stream(
                 if item is None:
                     # Soft-fail or crash — emit a ``skipped`` event so the
                     # dashboard counts it toward landed/total instead of
-                    # leaving the progress bar hanging.
-                    yield {'event': 'skipped', 'name': name}
+                    # leaving the progress bar hanging. A scarce source
+                    # that was not asked says so.
+                    if name in held_ledger:
+                        yield {'event': 'skipped', 'name': name, 'held': held_ledger[name]}
+                    else:
+                        yield {'event': 'skipped', 'name': name}
                     continue
                 display_name, data, src_score, contributes = item
                 entry = {'score': src_score, 'data': data}
@@ -1268,48 +1702,144 @@ async def enrich_ioc_stream(
     finally:
         http.rate_limited_ctx.reset(ledger_token)
         http.failures_ctx.reset(failures_token)
+        ratelimit.priority_ctx.reset(priority_token)
+        held_ctx.reset(held_token)
+        if deep_token is not None:
+            deep_ctx.reset(deep_token)
         if no_cache_token is not None:
             no_cache_ctx.reset(no_cache_token)
 
 
-def enrich_ioc(value: str, ioc_type: str, *, no_cache: bool = False) -> dict:
+def enrich_ioc(
+    value: str, ioc_type: str, *, no_cache: bool = False, wait: float | None = None, deep: bool = False,
+    only: Any = None,
+) -> dict:
     """Sync wrapper: drives :func:`enrich_ioc_async` via :func:`asyncio.run`.
 
     Existing call sites (``cli.handle_enrich``, ``cli.handle_show``) stay
     unchanged — only the internals are now parallel. The optional
     ``no_cache`` flag forces every source to refetch rather than reading
-    from the SQLite cache, matching the ``--no-cache`` CLI flag.
+    from the SQLite cache, matching the ``--no-cache`` CLI flag; ``wait``
+    matches ``--wait``.
     """
-    return asyncio.run(enrich_ioc_async(value, ioc_type, no_cache=no_cache))
+    return asyncio.run(enrich_ioc_async(value, ioc_type, no_cache=no_cache, wait=wait, deep=deep, only=only))
+
+
+def spend_order(iocs: list[tuple[str, str]]) -> list[int]:
+    """Indexes of ``iocs`` in the order a batch should start them.
+
+    Stable: indicators of equal priority keep their input order.
+    """
+    return sorted(range(len(iocs)), key=lambda i: spend_priority(iocs[i][1]))
 
 
 async def enrich_many_async(
     iocs: list[tuple[str, str]],
     *,
     no_cache: bool = False,
+    wait: float | None = None,
+    deep: bool = False,
+    on_progress: Callable[[int, int, dict | None], None] | None = None,
+    only: Any = None,
 ) -> list[dict]:
     """Enrich a batch of (value, ioc_type) pairs in parallel.
 
-    Fans out one ``enrich_ioc_async`` coroutine per IOC, awaited with
-    :func:`asyncio.gather(return_exceptions=True)` so a single crashing
-    IOC can't take down the batch — failed entries are dropped silently
-    (matching the per-source never-crash contract one level up). Order
-    of the returned list matches input order, minus any crashes.
+    One ``enrich_ioc_async`` coroutine per IOC; a crashing IOC can't take
+    down the batch — failed entries are dropped silently (matching the
+    per-source never-crash contract one level up). The returned list is in
+    input order, minus any crashes.
 
-    The wall-clock win is meaningful for SOC bulk-enrichment workflows:
-    20 IOCs sequentially is 20 × max(per-IOC latency); with this fan-out
-    it's still ~max(per-IOC latency) — the source fan-out within each
-    IOC dominates over the per-IOC dimension.
+    **Spend order.** The batch is *started* in :func:`spend_order`: hashes
+    and URLs, then IPs, e-mail, bare domains. Scarce sources hand out their
+    few immediate tokens in that order, and the rate limiter keeps to it
+    for everything that has to queue. So when a batch is larger than
+    VirusTotal's 4 a minute, the indicators that come back ``degraded``
+    are the ones that needed it least.
+
+    **Wait mode.** With ``wait`` (seconds a request may queue), the batch
+    runs a few indicators at a time and each one finishes complete; total
+    time is then set by the scarcest source, about a minute per four
+    VirusTotal lookups. Without it everything fans out at once and a
+    request gives up on an empty bucket after 30 s.
+
+    ``on_progress(done, total, result)`` is called as each indicator
+    finishes (``result`` is ``None`` for one that crashed).
     """
-    tasks = [enrich_ioc_async(value, ioc_type, no_cache=no_cache) for value, ioc_type in iocs]
-    raw = await asyncio.gather(*tasks, return_exceptions=True)
-    return [item for item in raw if not isinstance(item, BaseException)]
+    total = len(iocs)
+    slots: list[dict | None] = [None] * total
+    patient = bool(wait and wait > 0)
+    gate = asyncio.Semaphore(_WAIT_CONCURRENCY) if patient else None
+    done = 0
+    # Only the options that are set, so a plain batch calls
+    # ``enrich_ioc_async(value, ioc_type)`` exactly as it always did.
+    options: dict[str, Any] = {}
+    if no_cache:
+        options['no_cache'] = True
+    if patient:
+        options['wait'] = wait
+    if deep:
+        options['deep'] = True
+    if only:
+        named, unknown = resolve_only(only)
+        if unknown or not named:        # before any work starts, not once per indicator
+            raise ValueError(
+                f"unknown source(s): {', '.join(unknown) or '(none given)'}; known: {', '.join(SOURCE_NAMES)}"
+            )
+        options['only'] = named
+    # Scarce requests reach the limiter in spend order (see _SpendTurns).
+    turns = _SpendTurns([spend_priority(ioc_type) for _, ioc_type in iocs])
+
+    async def one(index: int) -> None:
+        nonlocal done
+        value, ioc_type = iocs[index]
+        result: dict | None = None
+        turn = turns.turn(spend_priority(ioc_type))
+        turn_token = turn_ctx.set(turn)
+        try:
+            if gate is not None:
+                async with gate:
+                    result = await enrich_ioc_async(value, ioc_type, **options)
+            else:
+                result = await enrich_ioc_async(value, ioc_type, **options)
+        except Exception:
+            result = None
+        finally:
+            # Whatever happened, this indicator no longer holds up the
+            # ranks below it.
+            turn.release()
+            turn_ctx.reset(turn_token)
+        slots[index] = result
+        done += 1
+        if on_progress is not None:
+            with contextlib.suppress(Exception):
+                on_progress(done, total, result)
+
+    # Tasks start in the order they are created. In wait mode the semaphore
+    # admits them first-come, so creation order is spend order. A plain batch
+    # has no such gate: give each priority group a short head start.
+    running: list[asyncio.Task[None]] = []
+    previous: int | None = None
+    for index in spend_order(iocs):
+        priority = spend_priority(iocs[index][1])
+        if gate is None and previous is not None and priority != previous:
+            await asyncio.sleep(_SPEND_STAGGER_S)
+        previous = priority
+        running.append(asyncio.ensure_future(one(index)))
+    if running:
+        await asyncio.gather(*running)
+    return [item for item in slots if item is not None]
 
 
 def enrich_many(
     iocs: list[tuple[str, str]],
     *,
     no_cache: bool = False,
+    wait: float | None = None,
+    deep: bool = False,
+    on_progress: Callable[[int, int, dict | None], None] | None = None,
+    only: Any = None,
 ) -> list[dict]:
     """Sync wrapper for :func:`enrich_many_async` — used by the bulk CLI path."""
-    return asyncio.run(enrich_many_async(iocs, no_cache=no_cache))
+    return asyncio.run(enrich_many_async(
+        iocs, no_cache=no_cache, wait=wait, deep=deep, on_progress=on_progress, only=only,
+    ))

@@ -32,6 +32,11 @@ from . import ratelimit
 
 _DEFAULT_TIMEOUT_S = 15.0
 _MAX_RETRY_AFTER_S = 30.0
+# How long a request waits for its turn at an empty bucket before giving up
+# and reporting the source as rate-limited.
+_DEFAULT_RATE_TIMEOUT_S = 30.0
+# In wait mode, the longest pause before the single retry of an upstream 429.
+_MAX_PATIENT_RETRY_S = 60.0
 # Re-acquire timeout for the 429 retry path. Kept deliberately short so a
 # starved bucket can't pin a worker re-waiting for a token that won't come
 # in time — better to soft-fail and let the orchestrator's failover hook
@@ -50,6 +55,13 @@ _RETRY_RATE_TIMEOUT_S = 5.0
 # already relies on this for ``no_cache_ctx``) yet is isolated per task,
 # so concurrent ``enrich_many_async`` invocations don't cross-contaminate.
 #
+# Wait mode (``--wait``): how long a request may queue for a token instead
+# of the 30 s default. Set by the orchestrator for one run; ``None`` = off.
+# With it set, a batch finishes complete and slow instead of fast and
+# degraded: the limiter hands out VirusTotal's 4 tokens a minute in
+# priority order until every indicator has had its turn.
+patience_ctx: ContextVar[float | None] = ContextVar("patience_ctx", default=None)
+
 # Default ``None`` means "no ledger active" — the helper records nothing,
 # preserving the historical zero-bookkeeping fast path for callers outside
 # the orchestrator (ad-hoc scripts, tests of unrelated modules, etc.).
@@ -144,7 +156,7 @@ def request(
     url: str,
     *,
     timeout: float | None = None,
-    rate_timeout: float = 30.0,
+    rate_timeout: float | None = None,
     **kwargs: Any,
 ) -> requests.Response | None:
     """Issue an HTTP request through the per-source bucket.
@@ -153,7 +165,13 @@ def request(
     refused to hand out a token within ``rate_timeout`` or the request
     raised. The 429 retry path honours ``Retry-After`` once before
     giving up.
+
+    ``rate_timeout`` defaults to 30 s, or to :data:`patience_ctx` when a
+    run asked to wait for rate-limited sources.
     """
+    patience = patience_ctx.get()
+    if rate_timeout is None:
+        rate_timeout = patience if patience is not None else _DEFAULT_RATE_TIMEOUT_S
     if not ratelimit.acquire(source_key, timeout=rate_timeout):
         # Local bucket said no — observationally equivalent to a 429 from
         # the upstream, so record it in the ledger for the orchestrator's
@@ -192,10 +210,19 @@ def request(
     # so a starved bucket short-circuits the retry instead of busy-
     # waiting — the failover hook in ``core.enrich`` can then substitute
     # a sibling provider transparently.
-    wait = _parse_retry_after(response.headers.get("Retry-After")) or 1.0
+    wait = _parse_retry_after(response.headers.get("Retry-After"))
+    retry_rate_timeout = _RETRY_RATE_TIMEOUT_S
+    if patience is not None:
+        # Wait mode: the provider says "too many" although our own bucket
+        # let the request through (quota spent by another process, or a
+        # bucket set too generously). With no Retry-After, give it one
+        # refill interval rather than one second, and queue patiently.
+        if wait is None:
+            wait = min(ratelimit.refill_interval(source_key) or 1.0, _MAX_PATIENT_RETRY_S, patience)
+        retry_rate_timeout = patience
     import time as _time
-    _time.sleep(wait)
-    if not ratelimit.acquire(source_key, timeout=_RETRY_RATE_TIMEOUT_S):
+    _time.sleep(wait or 1.0)
+    if not ratelimit.acquire(source_key, timeout=retry_rate_timeout):
         # Bucket refused — give up gracefully. We flag the source for
         # the orchestrator's failover hook and return ``None`` (NOT the
         # 429 response) so the caller treats this as no-data, identical

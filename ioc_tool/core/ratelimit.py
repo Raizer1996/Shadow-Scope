@@ -27,10 +27,22 @@ or ``RATELIMIT_VT_DISABLE=1`` to opt out entirely for that source).
 
 from __future__ import annotations
 
+import heapq
+import itertools
 import os
 import threading
 import time
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+
+# Who goes first when a bucket is empty. Lower is sooner; equal priorities
+# are served in arrival order. The orchestrator sets it per indicator
+# (``core.enrich``: hashes and URLs before IPs before bare domains), and
+# ``asyncio.to_thread`` carries it into the worker thread that ends up
+# waiting here. Default 0, so code that never sets it queues first-come.
+priority_ctx: ContextVar[int] = ContextVar("ratelimit_priority", default=0)
+
+_arrival = itertools.count()
 
 
 @dataclass
@@ -64,6 +76,11 @@ class Bucket:
     # purely as the lock + wait/notify pair. ``init=False`` so the
     # dataclass doesn't insist on a positional argument at construction.
     _cond: threading.Condition = None  # type: ignore[assignment]
+    # Threads waiting for a token, as a heap of ``(priority, arrival)``.
+    # Only the head may take a token, so a scarce bucket (VirusTotal: 4 a
+    # minute) hands its next token to the most valuable waiter, not to
+    # whichever thread happens to wake first.
+    _waiters: list[tuple[int, int]] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
         if self._cond is None:
@@ -89,32 +106,47 @@ class Bucket:
             # contended pools and avoids the "wrong waiter woken" edge.
             self._cond.notify_all()
 
-    def acquire(self, timeout: float = 30.0) -> bool:
+    def acquire(self, timeout: float = 30.0, priority: int = 0) -> bool:
         """Consume one token. Returns ``False`` if ``timeout`` elapses first.
+
+        When several threads wait on an empty bucket, the lowest
+        ``priority`` goes first and equal priorities go in arrival order.
+        A caller that arrives while others wait joins the queue; it only
+        jumps it by having a better priority.
 
         Every code path exits with the condition lock released cleanly
         (handled by the ``with`` block); waiters are woken either by
-        ``_refill_locked`` topping the bucket up, or by another thread
-        releasing the lock at the end of its own ``acquire``.
+        ``_refill_locked`` topping the bucket up, or by ``notify_all``
+        when the head of the queue takes its token or gives up.
         """
         deadline = time.monotonic() + timeout
+        ticket = (priority, next(_arrival))
         with self._cond:
-            while True:
-                now = time.monotonic()
-                self._refill_locked(now)
-                if self.tokens >= 1.0:
-                    self.tokens -= 1.0
-                    return True
-                remaining = deadline - now
-                if remaining <= 0:
-                    return False
-                # How long until we *could* have a fresh token?  Sleep
-                # up to that interval (capped by the overall deadline).
-                # ``Condition.wait`` atomically releases the lock and
-                # reclaims it before returning, so no manual
-                # release/acquire dance is needed.
-                wait = (1.0 - self.tokens) / self.refill_per_sec
-                self._cond.wait(timeout=min(wait, remaining))
+            heapq.heappush(self._waiters, ticket)
+            try:
+                while True:
+                    now = time.monotonic()
+                    self._refill_locked(now)
+                    is_head = self._waiters[0] == ticket
+                    if is_head and self.tokens >= 1.0:
+                        self.tokens -= 1.0
+                        return True
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        return False
+                    # How long until we *could* have a fresh token?  Sleep
+                    # up to that interval (capped by the overall deadline).
+                    # ``Condition.wait`` atomically releases the lock and
+                    # reclaims it before returning. A waiter that is not
+                    # the head while a token is free re-checks shortly: the
+                    # head has been notified and is about to take it.
+                    wait = (1.0 - self.tokens) / self.refill_per_sec if self.tokens < 1.0 else 0.02
+                    self._cond.wait(timeout=min(wait, remaining))
+            finally:
+                self._waiters.remove(ticket)
+                heapq.heapify(self._waiters)
+                # Whoever is head now may be able to proceed.
+                self._cond.notify_all()
 
 
 # Public free-tier defaults. Tuned conservatively — easy to bump per
@@ -147,12 +179,8 @@ _DEFAULT_BUCKETS: dict[str, tuple[float, float]] = {
     "ctlogs":       (90, 3600),    # api.ctlogs.dev: 100/h anonymous or free key
     "nvd":          (5, 30),       # NVD: 5 / 30 s unauthenticated
     "pdns":         (15, 60),      # Mnemonic free tier: 1k / day
-    # Sandbox / submission APIs — caps per their published free tiers.
-    "hybrid_analysis": (5, 60),    # public-key tier ~200 / hour
     "malwarebazaar": (30, 60),     # abuse.ch — generous
     "yaraify":       (30, 60),     # abuse.ch — same fair-use terms
-    "filescan_io":  (5, 60),       # community tier
-    "joe_sandbox":  (4, 60),       # Joe Cloud free is very tight
     # Outbound webhook receivers (SIEM / ticketing / IR platforms). Most are
     # idempotent so a comfortable 10/sec ceiling keeps bursts polite while
     # still letting bulk enrichments fan out.
@@ -198,12 +226,25 @@ def get_bucket(source_key: str) -> Bucket | None:
         return bucket
 
 
-def acquire(source_key: str, *, timeout: float = 30.0) -> bool:
-    """Convenience wrapper. ``True`` if a token was consumed or no bucket exists."""
+def acquire(source_key: str, *, timeout: float = 30.0, priority: int | None = None) -> bool:
+    """Convenience wrapper. ``True`` if a token was consumed or no bucket exists.
+
+    ``priority`` defaults to :data:`priority_ctx` (lower goes first).
+    """
     bucket = get_bucket(source_key)
     if bucket is None:
         return True
-    return bucket.acquire(timeout=timeout)
+    if priority is None:
+        priority = priority_ctx.get()
+    return bucket.acquire(timeout=timeout, priority=priority)
+
+
+def refill_interval(source_key: str) -> float | None:
+    """Seconds until one token regenerates for ``source_key`` (``None``: no bucket)."""
+    bucket = get_bucket(source_key)
+    if bucket is None or bucket.refill_per_sec <= 0:
+        return None
+    return 1.0 / bucket.refill_per_sec
 
 
 def reset() -> None:

@@ -131,6 +131,9 @@ def test_structure_evidence_keeps_its_tier(db, monkeypatch):
 
 def test_the_review_case_a_fresh_phish_url_is_unknown_not_safe(db, monkeypatch):
     # URL structure 16 -> 8; the look-alike host is unregistered: no source knows it.
+    # (Brand list off: with it on, the host is caught as a look-alike instead;
+    # see tests/test_builtin_brand_list.py.)
+    monkeypatch.setenv("WATCHLIST_BUILTIN", "0")
     _plan(monkeypatch, {"url": [("URL", 16)]})
     result = enrich.enrich_ioc(PHISH_URL, "url")
     assert result["final_score"] < 20 and result["risk_tier"] == "Unknown"        # was "8 Safe"

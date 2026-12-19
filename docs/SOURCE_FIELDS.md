@@ -187,7 +187,7 @@ Primary provider: **Mnemonic PassiveDNS** free tier (anonymous, low rate). IP IO
 ### Pulsedive / URLscan / Heuristics
 - **Pulsedive**: same shape as IP case. Surface `risk` + `threats[]` + `feeds[]`.
 - **URLscan**: `results[]` — surface `verdicts.urlscan` + screenshot URL.
-- **Heuristics**: `dga{label, entropy, bigram_improbability, longest_consonant_run, score}`, `nrd{age_days, score}`, `typosquat{match, distance, score}`, `idn{mixed_script, score}`. Currently scored but not surfaced — render as chip cloud in Domain Core.
+- **Heuristics**: `dga{label, entropy, bigram_improbability, longest_consonant_run, score}`, `nrd{age_days, score}`, `typosquat{match, distance, score, source, kind, token}` (`kind` / `token` on built-in brand matches), `idn{mixed_script, score}`. Currently scored but not surfaced — render as chip cloud in Domain Core.
 
 ### URLhaus (domain/IP)
 Not present in current domain tests (no hits). When hit, returns `payloads[]` with `{sha256, filename, filetype, signature}` — surface as payload table in Domain Core.

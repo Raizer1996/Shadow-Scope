@@ -206,7 +206,9 @@ def test_typosquat_reads_watchlist_from_env(monkeypatch):
 
 
 def test_typosquat_returns_none_when_env_unset(monkeypatch):
+    # No watchlist of the user's own, and the built-in brand list turned off.
     monkeypatch.delenv("WATCHLIST_DOMAINS", raising=False)
+    monkeypatch.setenv("WATCHLIST_BUILTIN", "0")
     assert heuristics.typosquat_check("paypa1.com") is None
 
 

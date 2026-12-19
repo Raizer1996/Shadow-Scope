@@ -544,7 +544,10 @@ def _md_heuristics_block(modules: dict[str, Any]) -> str:
     if "typosquat" in h:
         t = h["typosquat"]
         confusables = ", ".join(t["confusables"]) if t["confusables"] else "—"
-        lines.append(f"- Typosquat of `{t['match']}` (distance {t['distance']}, confusables: {confusables})")
+        if t.get("kind") == "combo":
+            lines.append(f"- Brand name `{t['match']}` next to a credential word (`{t.get('label', '')}`)")
+        else:
+            lines.append(f"- Typosquat of `{t['match']}` (distance {t['distance']}, confusables: {confusables})")
     if "idn" in h:
         idn = h["idn"]
         suffix = " — **MIXED-SCRIPT HOMOGRAPH**" if idn.get("mixed_script") else ""
