@@ -137,9 +137,10 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/web/__init__.py` | REST API package marker |
 | `scripts/install-windows.ps1` | Per-user Windows installer (venv + launcher + user PATH + `.env`), `-DryRun` / `-Uninstall [-Purge]`; `install-windows.cmd` wraps it for cmd.exe / double-click |
 | `ioc_tool/web/api.py` | FastAPI app + routes — thin HTTP layer over `enrich_ioc_async` |
-| `ioc_tool/web/static/index.html` | Dashboard shell (terminal-dark theme, no framework) |
-| `ioc_tool/web/static/styles.css` | Dashboard CSS (vanilla, dark palette + monospace) |
-| `ioc_tool/web/static/app.js` | Dashboard logic — vanilla JS, fetches the JSON API |
+| `ioc_tool/web/static/index.html` | Dashboard shell: loads the vendored libraries, then the dashboard's own files with a `?v=N` stamp |
+| `ioc_tool/web/static/brutal/` | Dashboard code (`*.jsx`, compiled in the browser by Babel) and CSS |
+| `ioc_tool/web/static/shared/data.js` | Dashboard data layer: fetches the JSON API |
+| `ioc_tool/web/static/vendor/` | Third-party files served locally: React, ReactDOM, Babel standalone, Leaflet, JetBrains Mono. `manifest.json` (source + SHA-384 per file), `licenses/`, `README.md` (how to update) |
 
 The CLI subcommand `shadowscope serve` (handled in `ui/cli.py::handle_serve`) launches the FastAPI app under uvicorn — see the **REST API** section below.
 
@@ -380,7 +381,11 @@ The homelab "secops web service" treats ShadowScope as a callable HTTP API. Reco
 
 ### Dashboard
 
-The dashboard (`GET /ui`) is a single-page UI served from `ioc_tool/web/static/` — vanilla HTML/CSS/JS, no SPA framework, no build step, no CDN dependencies. CSS/JS load from stable `/static/<file>` paths via FastAPI's `StaticFiles` mount. The dashboard route itself is **not** auth-gated; the HTML shell is harmless and the per-fetch JSON calls inside the JS carry the bearer token.
+The dashboard (`GET /ui`) is a single-page UI served from `ioc_tool/web/static/` — React with JSX compiled in the browser, no build step. CSS/JS load from stable `/static/<file>` paths via FastAPI's `StaticFiles` mount. The dashboard route itself is **not** auth-gated; the HTML shell is harmless and the per-fetch JSON calls inside the JS carry the bearer token.
+
+**No third-party loads** — React, ReactDOM, Babel standalone, Leaflet and the JetBrains Mono font are vendored under `web/static/vendor/` and served from `/static/vendor/`, so the dashboard works offline and opening it contacts no other host. The files are the published bytes: `vendor/manifest.json` records each file's source and SHA-384, and `tests/test_dashboard_assets.py` checks the files against it, checks that `index.html` and the stylesheets name no remote URL, and pins the set of hosts the dashboard code mentions at all. The one remote load left is opt-in: the Network Geo map draws a plain latitude/longitude grid by default, and its "street map" switch (remembered in `localStorage` as `ss_map_tiles`) loads tiles from `tile.openstreetmap.org`, which then sees the map area being viewed (not the indicator). Links to `cwe.mitre.org` / `attack.mitre.org` are plain links the analyst may click.
+
+**Static caching** — `/static/*` is served with `Cache-Control: no-cache` (`api._RevalidatedStatic`): the browser keeps its copy but asks before reusing it, and an unchanged file costs one `304`. Without the header browsers guessed a lifetime from the file's age and ran old scripts against a new API after an update. The `?v=N` stamp in `index.html` is still bumped on a static change, as a second guard for browsers holding files from before this header existed.
 
 **Standalone use** — open `http://<host>:8765/ui` in a browser. If `SHADOWSCOPE_API_TOKEN` is set, the page surfaces an inline auth banner where the user can paste the token; it's kept in memory for the page lifetime only (never `localStorage` — that's an XSS risk).
 

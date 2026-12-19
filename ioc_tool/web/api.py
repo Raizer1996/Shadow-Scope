@@ -278,9 +278,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+class _RevalidatedStatic(StaticFiles):
+    """Static files the browser must check before reusing.
+
+    Without a ``Cache-Control`` header a browser guesses how long a file
+    stays fresh from its age, and after an update the dashboard ran old
+    scripts against the new API for hours. ``no-cache`` still lets the
+    browser keep its copy; it asks first, and an unchanged file costs one
+    ``304`` (the ETag / Last-Modified check is already there).
+    """
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 # Mount the dashboard static assets at /static so CSS/JS resolve with stable
 # absolute paths regardless of where the UI is reached from.
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/static", _RevalidatedStatic(directory=STATIC_DIR), name="static")
 
 
 @app.on_event("startup")

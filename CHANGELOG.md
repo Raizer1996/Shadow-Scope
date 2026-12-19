@@ -7,6 +7,19 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Dashboard works offline; opening it contacts no other host.** React,
+  ReactDOM, Babel, Leaflet and the JetBrains Mono font were loaded from
+  unpkg and Google Fonts on every visit: with no internet the page was
+  blank, and both services saw each visit. The same files (byte-for-byte,
+  hashes recorded in `web/static/vendor/manifest.json` and checked by a
+  test, licences included) now ship with the app and are served from
+  `/static/vendor/`. Adds about 4.5 MB to the repository and the package.
+- **Street-map tiles are opt-in.** The Network Geo map loaded tiles from
+  OpenStreetMap for every IP with coordinates, which told that service
+  roughly where the looked-up address is. The map now draws a plain grid
+  with the same markers, and a "street map" switch on the panel turns the
+  tiles on (remembered per browser).
+
 - **Source tiers.** Scarce sources are asked only when the answer can
   still matter. VirusTotal (4 a minute, 500 a day) waits for the free
   sources and is skipped when they already put the indicator in
@@ -67,6 +80,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 - **Dashboard "CDN-fronted" chip** fired on any indicator whose raw
   payloads contained a provider's name anywhere, including a Tor exit
   whose pulses mentioned a CDN. It is now driven by the class labels.
+- **Dashboard ran old scripts after an update.** Static files carried no
+  `Cache-Control`, so a browser could keep using cached scripts against a
+  newer API for hours. `/static/*` is now served `no-cache`: the browser
+  asks before reusing a file, and an unchanged file costs one `304`.
 
 ### Changed
 

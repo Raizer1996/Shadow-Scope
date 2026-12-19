@@ -1,6 +1,6 @@
 /* Brutalist Cyber — flat #0a0a0a, hard edges, box-drawing dividers, no glow, no softness. */
 
-@import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800&display=swap");
+/* JetBrains Mono is loaded by index.html from /static/vendor/fonts (no third-party request). */
 
 :root {
   --bg:     #0a0a0a;
