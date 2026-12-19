@@ -1,5 +1,5 @@
 // Brutalist — new feature components: MITRE strip, WHOIS timeline,
-// alert ticker, pattern overlay, freshness, pivot panel, drill chips, source toggle.
+// pattern overlay, freshness, pivot panel, drill chips, source toggle.
 
 // ─────────── MITRE ATT&CK strip ───────────
 
@@ -740,58 +740,6 @@ function CrtshBlock({ ioc, fmt }) {
 function dateAgo(days) {
   const d = new Date(Date.now() - days * 86400000);
   return d.toISOString().slice(0, 10);
-}
-
-// ─────────── Header alert ticker ───────────
-
-function AlertTicker({ results, setActiveIoc, setTab, fmt }) {
-  // Derived directly from the recent strip — every record there is a
-  // real cached enrichment. We surface only HIGH+ (≥60) so the ticker
-  // reads as an alert stream, not a generic activity log. Delta uses
-  // `prev_score` → `final_score` to show movement; first-seen records
-  // have prev_score == final_score, so delta = 0 reads as steady.
-  const alerts = (results || [])
-    .filter(r => r.final_score >= 60)
-    .slice(0, 14)
-    .map(r => ({
-      id: r.id,
-      ioc: r.ioc,
-      type: r.type,
-      score: r.final_score,
-      delta: r.final_score - (r.prev_score ?? r.final_score),
-    }));
-  if (alerts.length === 0) return null;
-
-  const onClick = (a) => {
-    setActiveIoc(a.id);
-    setTab("enrich");
-  };
-
-  return (
-    <div className="ticker">
-      <div className="ticker-prefix">
-        <span className="ticker-pulse" />
-        <span>LIVE · CRIT/HIGH</span>
-      </div>
-      <div className="ticker-track">
-        <div className="ticker-row">
-          {[...alerts, ...alerts].map((a, i) => {
-            const s = sevOf(a.score);
-            return (
-              <span key={`${a.id}-${i}`} className="ticker-item" onClick={() => onClick(a)}>
-                <span className="ti-score" style={{color: s.fg, borderColor: s.fg}}>{a.score}</span>
-                <span className="ti-ioc">{fmt(a.ioc)}</span>
-                <span className="ti-delta" style={{color: a.delta > 0 ? "var(--high)" : a.delta < 0 ? "var(--safe)" : "var(--ink-3)"}}>
-                  {a.delta > 0 ? "↑+" : a.delta < 0 ? "↓" : "·"}{a.delta !== 0 && Math.abs(a.delta)}
-                </span>
-                <span className="ti-sep">│</span>
-              </span>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 // ─────────── Pivot panel: related IOCs ───────────
