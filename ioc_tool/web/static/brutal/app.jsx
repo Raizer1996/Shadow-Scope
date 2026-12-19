@@ -22,12 +22,32 @@ function sevOfRecord(r, score) {
 
 // ─────────── App root ───────────
 
+// The indicator a deep link names: everything after "#ioc=" (so a URL
+// indicator needs no escaping beyond "#"), percent-decoded. null for no
+// link, an empty one, or one too long to be an indicator.
+function deepLinkIoc() {
+  const m = /^#ioc=(.+)$/.exec(window.location.hash || "");
+  if (!m) return null;
+  let value = m[1];
+  try { value = decodeURIComponent(value); } catch (e) { /* not percent-encoded: as written */ }
+  value = value.trim();
+  return value && value.length <= 2048 ? value : null;
+}
+
 function App() {
   const [tab, setTab] = useState("enrich");
   const [helpOpen, setHelpOpen] = useState(false);
   const [defang, setDefang] = useState(false);
   const [density, setDensity] = useState("normal");
   const [llm, setLlm] = useState(false);
+  // Is a local model server up? Until the answer is in, and when it is not,
+  // the summary checkbox is not shown: it could only produce nothing.
+  const [llmOk, setLlmOk] = useState(false);
+  useEffect(() => {
+    window.ssApi("GET", "/api/ui/sources")
+      .then(r => { const ok = !!(r && r.llm && r.llm.available); setLlmOk(ok); if (!ok) setLlm(false); })
+      .catch(() => {});
+  }, []);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [results, setResults] = useState([]);
   const [activeIocId, setActiveIocId] = useState(null);
@@ -36,6 +56,8 @@ function App() {
   // Pending IOC string for the in-flight enrich call. Drives the skeleton
   // card so the user sees instant feedback instead of the stale active row.
   const [pendingIoc, setPendingIoc] = useState(null);
+  // {text, n}: text a deep link leaves in the input bar (n makes a repeat count).
+  const [prefill, setPrefill] = useState(null);
   // Streaming progress meta: total source count from the SSE `meta` event so
   // the skeleton can render "landed/total" instead of an unbounded spinner.
   const [streamProgress, setStreamProgress] = useState(null);
@@ -43,17 +65,11 @@ function App() {
   const [accent, setAccent] = useState("ember");
   const [patterns, setPatterns] = useState(false);
   const [disabledSources, setDisabledSources] = useState(new Set());
-  // Wide screens (>= 1600 px): EnrichView moves the source table up into the
-  // hero's right column. State lives here because EnrichView returns early
-  // before its own hooks, so it cannot safely own another one.
-  const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1600px)").matches);
-  useEffect(() => {
-    const mq = window.matchMedia("(min-width: 1600px)");
-    const on = (e) => setWide(e.matches);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
-
+  // How many entries the optional tabs (Watch, Cases, Lists) hold; null until
+  // known. Starts from the last answer so the strip does not jump on load.
+  const [tabCounts, setTabCounts] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("ss_tab_counts") || "null"); } catch (e) { return null; }
+  });
   // Boot screen — show once per session.
   const [booted, setBooted] = useState(() => {
     try { return sessionStorage.getItem("ss_booted") === "1"; } catch (e) { return false; }
@@ -85,13 +101,46 @@ function App() {
   // Reset disabled sources when navigating to a different IOC
   useEffect(() => { setDisabledSources(new Set()); }, [activeIocId]);
 
+  // Deep link: /ui#ioc=<value> opens that indicator from the local cache.
+  // A link can be opened by anything (another program, a page in the
+  // browser), so it only ever reads: an indicator that is not cached is
+  // put in the input bar and waits there for the ENRICH button.
+  // DEEP-LINK-START
+  const openDeepLink = useCallback(() => {
+    const value = deepLinkIoc();
+    if (!value || !window.shadowscopeCached) return;
+    const want = value.toLowerCase();
+    const inStrip = resultsRef.current.find(r => r.ioc.toLowerCase() === want);
+    if (inStrip) { setActiveIocId(inStrip.id); setTab("enrich"); return; }
+    window.shadowscopeCached(value)
+      .then(record => {
+        setTab("enrich");
+        if (record) {
+          // already on the strip (the usual case right after load): leave its order alone
+          setResults(prev => prev.some(r => r.id === record.id) ? prev : [record, ...prev.filter(r => r.ioc !== record.ioc)]);
+          setActiveIocId(record.id);
+          return;
+        }
+        setPrefill(p => ({ text: value, n: (p ? p.n : 0) + 1 }));
+        const toast = document.createElement("div");
+        toast.className = "pivot-toast";
+        toast.textContent = "// not in the local cache: press ENRICH to look it up";
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), 4500);
+      })
+      .catch(err => {
+        console.warn("[shadowscope] /api/ui/cached failed:", err.message);
+      });
+  }, []);
+  // DEEP-LINK-END
+
   // Seed the recent strip from real cache on mount. Silent failure —
   // dashboard renders the empty-state prompt and waits for the user to
   // enrich something. We never fall back to demo fixtures here so the
-  // UI always reflects actual workspace state.
+  // UI always reflects actual workspace state. The deep link is read
+  // once the strip is in, so its indicator ends up the open one.
   useEffect(() => {
-    if (!window.shadowscopeRecent) return;
-    window.shadowscopeRecent(8)
+    const seeded = !window.shadowscopeRecent ? Promise.resolve() : window.shadowscopeRecent(8)
       .then(rows => {
         if (!Array.isArray(rows) || rows.length === 0) return;
         setResults(rows);
@@ -100,6 +149,9 @@ function App() {
       .catch(err => {
         console.warn("[shadowscope] /api/ui/recent failed:", err.message);
       });
+    seeded.then(openDeepLink);
+    window.addEventListener("hashchange", openDeepLink);
+    return () => window.removeEventListener("hashchange", openDeepLink);
   }, []);
 
   // Clear just the recent strip (UI state). Does NOT touch the SQLite
@@ -118,6 +170,23 @@ function App() {
     window.parent.postMessage({ type: "__edit_mode_available" }, "*");
     return () => window.removeEventListener("message", handler);
   }, []);
+
+  // Re-read the counts on load, on every tab switch and after any write the
+  // page makes. If the read fails the counts become unknown and every tab
+  // shows: better a tab too many than one that cannot be reached.
+  useEffect(() => {
+    let alive = true;
+    const load = () => window.ssApi("GET", "/api/ui/tabs")
+      .then(counts => {
+        if (!alive) return;
+        setTabCounts(counts);
+        try { localStorage.setItem("ss_tab_counts", JSON.stringify(counts)); } catch (e) {}
+      })
+      .catch(() => { if (alive) setTabCounts(null); });
+    load();
+    window.addEventListener("ss-tabs-changed", load);
+    return () => { alive = false; window.removeEventListener("ss-tabs-changed", load); };
+  }, [tab]);
 
   // Pivot — drilling a chip (tag / malware family / registrar). First try
   // to jump to a record already on the strip; otherwise treat the value
@@ -150,13 +219,13 @@ function App() {
     const onKey = (e) => {
       if (e.key === "g" && !e.metaKey && !e.ctrlKey && document.activeElement.tagName !== "TEXTAREA" && document.activeElement.tagName !== "INPUT") {
         const second = (e2) => {
-          if (e2.key === "b") setTab("batch");
+          if (e2.key === "i" || e2.key === "b") setTab("indicators");   // "b" was Batch
           if (e2.key === "e") setTab("enrich");
           if (e2.key === "w") setTab("watch");
           if (e2.key === "c") setTab("cases");
           if (e2.key === "d") setTab("diff");
           if (e2.key === "k") setTab("cache");
-          if (e2.key === "f") { e2.preventDefault(); setTab("search"); }
+          if (e2.key === "f") { e2.preventDefault(); setTab("indicators"); }   // was Search
           if (e2.key === "l") setTab("lists");
           if (e2.key === "s") setSourcesOpen(v => !v);
           window.removeEventListener("keydown", second);
@@ -177,9 +246,12 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const onEnrich = (text) => {
+  // ``opts.deep`` asks the scarce sources too (the "ask them" button on a
+  // result that lists sources not asked).
+  const onEnrich = (text, opts) => {
     const value = text.trim();
     if (!value) return;
+    const deep = !!(opts && opts.deep);
     setEnriching(true);
     setTab("enrich");
 
@@ -240,7 +312,7 @@ function App() {
     }
 
     const fetchPromise = useStream
-      ? window.shadowscopeFetchStream(value, { defang }, {
+      ? window.shadowscopeFetchStream(value, { defang, deep }, {
           onMeta: (m) => {
             pendingMeta = m;
             setStreamProgress({ pending: m.pending || null });
@@ -280,7 +352,7 @@ function App() {
             });
           },
         })
-      : window.shadowscopeFetch(value, { defang, summary: llm });
+      : window.shadowscopeFetch(value, { defang, summary: llm, deep });
 
     fetchPromise
       .then((record) => {
@@ -331,19 +403,17 @@ function App() {
     <div className={`app ${density === "dense" ? "dense" : ""}`}>
       {!booted && <BootScreen onDone={() => { try { sessionStorage.setItem("ss_booted", "1"); } catch (e) {} setBooted(true); }} />}
       <PatternDefs />
-      <TopBar tab={tab} setTab={setTab} setSourcesOpen={setSourcesOpen} setHelpOpen={setHelpOpen} />
-      <AlertTicker results={results} setActiveIoc={setActiveIocId} setTab={setTab} fmt={fmt} />
-      <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} enriching={enriching} />
+      <TopBar tab={tab} setTab={setTab} tabCounts={tabCounts} setSourcesOpen={setSourcesOpen} setHelpOpen={setHelpOpen} />
+      <InputBar onEnrich={onEnrich} defang={defang} setDefang={setDefang} llm={llm} setLlm={setLlm} llmOk={llmOk} enriching={enriching} prefill={prefill} />
 
       <main className="main">
-        {tab === "enrich" && <EnrichView ioc={activeIoc} fmt={fmt} llm={llm} results={results} setResults={setResults} setActiveIocId={setActiveIocId} disabledSources={disabledSources} setDisabledSources={setDisabledSources} onPivot={onPivot} onEnrich={onEnrich} enriching={enriching} wide={wide} clearRecentStrip={clearRecentStrip} pendingIoc={pendingIoc} streamProgress={streamProgress} />}
-        {tab === "batch"  && <BatchView results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} fmt={fmt} />}
-        {tab === "watch"  && <WatchView fmt={fmt} results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} />}
+        {tab === "enrich" && <EnrichView ioc={activeIoc} fmt={fmt} llm={llm} results={results} setResults={setResults} setActiveIocId={setActiveIocId} disabledSources={disabledSources} setDisabledSources={setDisabledSources} onPivot={onPivot} onEnrich={onEnrich} enriching={enriching} clearRecentStrip={clearRecentStrip} pendingIoc={pendingIoc} streamProgress={streamProgress} />}
+        {tab === "indicators" && <IndicatorsView results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} onEnrich={onEnrich} fmt={fmt} />}
+        {tab === "watch"  && <WatchView fmt={fmt} />}
         {tab === "cases"  && <CasesView results={results} fmt={fmt} setActiveIocId={setActiveIocId} setTab={setTab} />}
         {tab === "diff"   && <DiffView results={results} diffPair={diffPair} setDiffPair={setDiffPair} fmt={fmt} />}
         {tab === "cache"  && <CacheView />}
         {tab === "lists"  && <ListsView fmt={fmt} />}
-        {tab === "search" && <SearchView results={results} setResults={setResults} setActiveIocId={setActiveIocId} setTab={setTab} onEnrich={onEnrich} fmt={fmt} />}
       </main>
 
       <StatusBar results={results} />
@@ -409,7 +479,7 @@ function HelpOverlay({ onClose }) {
             <div className="help-section-title">navigate</div>
             {[
               [["g", "e"], "jump to enrich"],
-              [["g", "b"], "jump to batch"],
+              [["g", "i"], "jump to indicators (search, add a list)"],
               [["g", "w"], "jump to watch"],
               [["g", "c"], "jump to cases"],
               [["g", "d"], "jump to diff"],
@@ -460,18 +530,23 @@ function HelpOverlay({ onClose }) {
   );
 }
 
-function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
+// Tabs that only matter once something is in them. While one is empty it is
+// left out of the strip and listed under "+ MORE" instead; the open tab is
+// always shown, and the shortcuts (g w / g c / g l) keep working.
+const OPTIONAL_TABS = ["watch", "cases", "lists"];
+
+function TopBar({ tab, setTab, tabCounts, setSourcesOpen, setHelpOpen }) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => { setMoreOpen(false); }, [tab]);
   const tabs = [
     { id: "enrich", label: "ENRICH", kbd: "g e",
       help: "Single-IOC enrichment. Paste an IP / domain / URL / hash / CVE / ASN — every source queries in parallel and aggregates into the composite score." },
-    { id: "batch",  label: "BATCH",  kbd: "g b",
-      help: "All IOCs you've enriched this session, sorted highest-score first. Click a row to drill into ENRICH for that IOC." },
-    { id: "search", label: "SEARCH", kbd: "g f",
-      help: "Find anything already stored locally: indicators, your notes and verdicts, cases, tags, malware families, or any text a source returned. Filters can be saved. No API calls." },
+    { id: "indicators", label: "INDICATORS", kbd: "g i",
+      help: "Every indicator stored locally in one table: search (notes, verdicts, cases, tags, families, any text a source returned), filter, see what changed, add a list or import a file. No API calls until you add or open one." },
     { id: "watch",  label: "WATCH",  kbd: "g w",
-      help: "Live alert stream — re-enrich daily and surface deltas. Tied to the `shadowscope watch` CLI; backend wiring lands next." },
+      help: "Your watchlist: indicators to re-check, with the score change that should raise an alert. CHECK NOW fetches each one fresh." },
     { id: "cases",  label: "CASES",  kbd: "g c",
-      help: "Investigation cases — group IOCs by campaign (tag via `shadowscope tag <ioc> --case=name`). Empty until you tag IOCs." },
+      help: "Investigation cases: group indicators by campaign or incident. Assign one from an indicator's ANALYST section, or create an empty case here." },
     { id: "lists",  label: "LISTS",  kbd: "g l",
       help: "Your own blocklist and allowlist: exact indicators, CIDR ranges, domains with their subdomains. Blocked = scores 100; allowed = no lookups, scores 0." },
     { id: "diff",   label: "DIFF",   kbd: "g d",
@@ -479,6 +554,9 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
     { id: "cache",  label: "CACHE",  kbd: "g k",
       help: "Inspect, prune, or wipe the SQLite enrichment cache. Mirrors `shadowscope cache stats|prune|clear`." },
   ];
+  const isHidden = (t) => OPTIONAL_TABS.includes(t.id) && t.id !== tab && !!tabCounts && tabCounts[t.id] === 0;
+  const hidden = tabs.filter(isHidden);
+  const shown = tabs.filter(t => !isHidden(t));
   return (
     <header className="topbar">
       <div className="brand">
@@ -492,7 +570,7 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
         </div>
       </div>
       <nav className="tabs">
-        {tabs.map(t => (
+        {shown.map(t => (
           <button
             key={t.id}
             className={`tab ${tab === t.id ? "on" : ""}`}
@@ -503,6 +581,24 @@ function TopBar({ tab, setTab, setSourcesOpen, setHelpOpen }) {
             <span className="tab-kbd">{t.kbd}</span>
           </button>
         ))}
+        {hidden.length > 0 && (
+          <div className="tab-more">
+            <button type="button" className="tab" aria-expanded={moreOpen} onClick={() => setMoreOpen(v => !v)}
+                    title={"Empty for now: " + hidden.map(t => t.label).join(", ") + ". Each shows up here once something is in it."}>
+              <span className="tab-label">+ MORE</span>
+            </button>
+            {moreOpen && (
+              <div className="tab-more-menu">
+                {hidden.map(t => (
+                  <button type="button" key={t.id} className="tab-more-item" title={t.help} onClick={() => setTab(t.id)}>
+                    <span className="tab-label">{t.label}</span>
+                    <span className="dim">empty · {t.kbd}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </nav>
       <div className="topbar-right">
         <ClockLive />
@@ -546,10 +642,16 @@ function ClockLive() {
 
 // ─────────── Input Bar ───────────
 
-function InputBar({ onEnrich, defang, setDefang, llm, setLlm, enriching }) {
+function InputBar({ onEnrich, defang, setDefang, llm, setLlm, llmOk, enriching, prefill }) {
   const [value, setValue] = useState("");
   const taRef = useRef(null);
   const submit = () => { onEnrich(value); };
+  // A deep link to an indicator that is not cached leaves it here, unsent.
+  useEffect(() => {
+    if (!prefill) return;
+    setValue(prefill.text);
+    if (taRef.current) taRef.current.focus();
+  }, [prefill]);
 
   // ── Hash a file locally ────────────────────────────────────────────────
   // The file is read and hashed inside this browser tab (WebCrypto). Only
@@ -602,7 +704,7 @@ function InputBar({ onEnrich, defang, setDefang, llm, setLlm, enriching }) {
       />
       <div className="inputbar-controls">
         <label className="chk"><input type="checkbox" checked={defang} onChange={(e) => setDefang(e.target.checked)} /><span>defang</span></label>
-        <label className="chk"><input type="checkbox" checked={llm} onChange={(e) => setLlm(e.target.checked)} /><span>LLM verdict</span></label>
+        {llmOk && <label className="chk" title="Adds a short summary written by the local model (Ollama). One indicator at a time, no live progress."><input type="checkbox" checked={llm} onChange={(e) => setLlm(e.target.checked)} /><span>LLM verdict</span></label>}
         <input ref={fileRef} type="file" style={{ display: "none" }} onChange={(e) => { hashFile(e.target.files && e.target.files[0]); e.target.value = ""; }} />
         <button className="btn-outline" onClick={() => fileRef.current && fileRef.current.click()} disabled={enriching || (fileInfo && fileInfo.busy)}
                 title="Pick a file (or drop one on this bar). It is hashed inside the browser and never uploaded — only its SHA-256 is looked up.">

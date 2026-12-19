@@ -61,8 +61,11 @@ def test_data_js_exports_event_subscribe_helper(client):
     assert 'addEventListener("score"' in body
 
 
-def test_watchview_uses_sse_and_keeps_slow_fallback(client):
+def test_indicators_view_uses_sse_and_keeps_slow_fallback(client):
     """``screens.jsx`` must call the SSE helper AND keep a 60 s poll fallback.
+
+    The live feed moved from the Watch tab to the Indicators table (batch 5
+    of the 2026-12 usage review); the two-part wiring is unchanged.
 
     The slow poll is a safety net in case a reverse proxy buffers the
     event-stream response. We assert both pieces stay wired together —

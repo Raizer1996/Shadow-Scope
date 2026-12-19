@@ -118,9 +118,11 @@ def test_watch_check_alerts_on_threshold_and_skips_degraded(db, monkeypatch):
     _db.watch_add(db["203.0.113.70"], 20)  # stored score 90
     _db.watch_add(db["evil.example"], 20)  # stored score 30
     seen: list[tuple[str, bool]] = []
+    deep_seen: list[bool] = []
 
-    async def fake(value, ioc_type, *, no_cache=False):
+    async def fake(value, ioc_type, *, no_cache=False, deep=False):
         seen.append((value, no_cache))
+        deep_seen.append(deep)
         if value == "203.0.113.70":
             return {"ioc": value, "type": ioc_type, "final_score": 40, "degraded": False, "unavailable": {}}
         return {
@@ -131,6 +133,7 @@ def test_watch_check_alerts_on_threshold_and_skips_degraded(db, monkeypatch):
     monkeypatch.setattr(api.enrich, "enrich_ioc_async", fake)
     out = client.post("/api/ui/watchlist/check").json()
     assert all(no_cache for _, no_cache in seen)  # always a fresh fetch
+    assert deep_seen and all(deep_seen)           # and every source, scarce ones included
     assert out["watched"] == 2 and out["checked"] == 1
     assert out["alerts"] == [{
         "ioc": "203.0.113.70", "type": "ip", "previous": 90, "score": 40,
