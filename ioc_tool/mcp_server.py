@@ -66,8 +66,8 @@ server = MCPServer(
         "for 24h; set no_cache=true to force a refetch. For a pile of indicators "
         "(a log, an alert, a report) call triage(text) first: it ranks them from "
         "local data only and sends nothing. The analyst tools "
-        "(search_cache, related_indicators, ioc_timeline, report, set_verdict, "
-        "add_note, list_cases, assign_case, watchlist, user_list) read and write "
+        "(search_cache, related_indicators, ioc_timeline, report, record, "
+        "list_cases, watchlist, user_list, delete_ioc) read and write "
         "only the local database and never call a provider; most need the IOC to "
         "have been enriched first."
     ),
@@ -121,10 +121,36 @@ def _deep_opt(deep: bool) -> dict[str, Any]:
     return {"deep": True} if deep else {}
 
 
+def _context_line(result: dict[str, Any], *, defang_output: bool) -> str:
+    """Hosting, registration, age, links: the dashboard's CONTEXT line as one string."""
+    from ioc_tool.web import _synthesis  # lazy, like _ui_detail below
+    from ioc_tool.web.api import _synthesize_geo
+
+    raw = result.get("modules")
+    modules = raw if isinstance(raw, dict) else {}
+    ioc_type = str(result.get("type") or "")
+    try:
+        geo = _synthesize_geo(modules) if ioc_type == "ip" else None
+    except Exception:
+        geo = None
+    bits = _synthesis.context_bits(ioc_type, str(result.get("ioc") or ""), modules, geo)
+    if defang_output:
+        # Host names sit after these words; the rest is plain facts.
+        bits = [
+            f"{word} {defang.defang(rest)}" if word in ("rDNS", "host", "domain") and rest else bit
+            for bit in bits
+            for word, _, rest in [bit.partition(" ")]
+        ]
+    return " · ".join(bits)
+
+
 def _shape(result: dict[str, Any], *, defang_output: bool, verbose: bool = False) -> dict[str, Any]:
     """Add the tier label, compact the modules unless ``verbose``, optionally defang ``ioc``."""
     out = dict(result)
     out["risk_tier"] = score.result_tier(out)  # before compaction: it reads module data
+    context = _context_line(out, defang_output=defang_output)  # also needs the raw data
+    if context:
+        out["context"] = context
     if not verbose:
         out["modules"] = _compact_modules(out.get("modules") or {})
         # What the indicator is, as plain labels; the evidence is in verbose.
@@ -144,16 +170,21 @@ async def enrich_ioc(
     defang_output: bool = False,
     verbose: bool = False,
     deep: bool = False,
+    only: str = "",
 ) -> dict[str, Any]:
     """Enrich one IOC (IP / domain / URL / hash / CVE / ASN) across every applicable source.
 
-    Returns ``{ioc, type, modules: {Source: {score, detail}}, final_score, risk_tier}``.
+    Returns ``{ioc, type, modules: {Source: {score, detail}}, final_score, risk_tier}``,
+    plus ``context`` when there is something to say: one line of what the indicator is
+    (where it is hosted, registrar and age, file type, CVSS / EPSS / KEV, linked malware).
     When the result says ``degraded: true``, call this again **without** ``no_cache``:
     sources that answered are served from the 24 h cache and only the ones listed in
     ``unavailable`` are fetched again.
     ``held`` lists scarce sources that were **not asked**, to save quota: VirusTotal when
     the free sources already say Critical, Censys for an IP below Medium. Their absence
     is not a "no hit". ``deep=true`` asks them too.
+    ``only="virustotal,otx"`` asks just the named sources: every other source contributes
+    its last stored answer and is not contacted (local checks always run).
     ``verbose=true`` swaps each source's one-line ``detail`` for its raw provider ``data``
     (can be >100 KB for an IP). ``summary=true`` appends an ``llm_summary`` verdict from
     local Ollama when reachable. ``defang_output=true`` defangs the returned ``ioc``.
@@ -162,7 +193,14 @@ async def enrich_ioc(
     if isinstance(classified, dict):
         return classified
     value, ioc_type = classified
-    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache, **_deep_opt(deep))
+    options = _deep_opt(deep)
+    if only.strip():
+        named, unknown = enrich.resolve_only(only)
+        if unknown or not named:
+            return {"error": f"unknown source(s): {', '.join(unknown) or '(none given)'}",
+                    "sources": list(enrich.SOURCE_NAMES)}
+        options = {**options, "only": named}
+    result = await enrich.enrich_ioc_async(value, ioc_type, no_cache=no_cache, **options)
     if summary:
         verdict = await asyncio.to_thread(llm.summarize, result)
         if verdict:
@@ -368,13 +406,16 @@ def search_cache(
     verdict: str = "",
     case: str = "",
     watched: bool | None = None,
-    deep: bool = True,
+    deep: bool = False,
     limit: int = 25,
 ) -> dict[str, Any]:
     """Search everything stored locally — no network, no API spend.
 
     ``query`` words must all match somewhere: indicator, verdict, notes, case,
-    tags, malware family, or (``deep``) the raw text sources returned. Use
+    tags or malware family. A word finds an indicator by any part of it, and
+    text as a whole word (``tor`` finds "Tor exit", not "vector"); end a word
+    with ``*`` for a prefix. ``deep=true`` also reads the raw text the sources
+    returned (org names, hostnames; noisier). Use
     ``"quoted phrases"`` for exact text. ``types`` is comma-separated
     (ip,domain,url,hash,cve,asn). ``verdict`` / ``case`` take a value, ``any``
     or ``none``. Each row says where it matched and how far its score moved
@@ -445,40 +486,66 @@ def report(ioc: str = "", case: str = "") -> dict[str, Any]:
     return {"ioc": value, "markdown": report_mod.to_markdown(report_mod.ioc_report(ioc_id, value, ioc_type)[1])}
 
 
-@server.tool()
-def set_verdict(ioc: str, verdict: str, note: str = "") -> dict[str, Any]:
-    """Record the analyst's own verdict on a cached IOC (stored locally).
+def _case_of(ioc_id: int) -> str | None:
+    conn = database.get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT case_name FROM ioc_tags WHERE ioc_id = ? AND case_name IS NOT NULL AND case_name != '' LIMIT 1",
+            (ioc_id,),
+        ).fetchone()
+        return str(row[0]) if row else None
+    finally:
+        conn.close()
 
-    ``verdict``: malicious, suspicious, benign, false_positive — or ``clear``
-    to remove it. The verdict sits beside the computed score; it never
-    changes the score.
+
+@server.tool()
+def record(ioc: str, verdict: str = "", note: str = "", case: str = "") -> dict[str, Any]:
+    """Record what was concluded about a stored indicator (local database only).
+
+    Give any of: ``verdict`` (malicious, suspicious, benign, false_positive,
+    or ``clear`` to remove it), ``note`` (free text) and ``case`` (a case
+    name, created if new; ``none`` takes the indicator out of its case).
+    With a verdict the note is stored as the reason for it; on its own it
+    is added to the indicator's notes. A verdict sits beside the computed
+    score and never changes it. Nothing is written when any part is not
+    valid. Returns the indicator's verdict, case and notes as they now are.
     """
     found = _cached(ioc)
     if isinstance(found, dict):
         return found
     ioc_id, value, _ = found
     wanted = verdict.strip().lower().replace(" ", "_")
+    body = note.strip()
+    case_name = " ".join(case.split())[:80]
+    if wanted and wanted != "clear" and wanted not in database.VERDICTS:
+        return {"error": f"verdict must be one of: {', '.join(database.VERDICTS)}, clear", "ioc": value}
+    if not (wanted or body or case_name):
+        return {"error": "nothing to record: give a verdict, a note or a case", "ioc": value}
+
+    done: list[str] = []
     if wanted == "clear":
         database.set_verdict(ioc_id, None)
-    elif wanted in database.VERDICTS:
-        database.set_verdict(ioc_id, wanted, note.strip()[:1000] or None)
-    else:
-        return {"error": f"verdict must be one of: {', '.join(database.VERDICTS)}, clear"}
-    return {"ioc": value, "verdict": database.get_verdict(ioc_id)}
-
-
-@server.tool()
-def add_note(ioc: str, note: str) -> dict[str, Any]:
-    """Attach a free-text note to a cached IOC (stored locally)."""
-    found = _cached(ioc)
-    if isinstance(found, dict):
-        return found
-    ioc_id, value, _ = found
-    body = note.strip()[:2000]
-    if not body:
-        return {"error": "empty note"}
-    database.add_note(ioc_id, body)
-    return {"ioc": value, "notes": database.list_notes(ioc_id)}
+        done.append("verdict cleared")
+    elif wanted:
+        database.set_verdict(ioc_id, wanted, body[:1000] or None)
+        done.append("verdict")
+    if body and (not wanted or wanted == "clear"):
+        database.add_note(ioc_id, body[:2000])
+        done.append("note")
+    if case_name.lower() == "none":
+        database.set_ioc_case(value, None)
+        done.append("case removed")
+    elif case_name:
+        database.upsert_case(case_name)
+        database.set_ioc_case(value, case_name)
+        done.append("case")
+    return {
+        "ioc": value,
+        "recorded": done,
+        "verdict": database.get_verdict(ioc_id),
+        "case": _case_of(ioc_id),
+        "notes": database.list_notes(ioc_id),
+    }
 
 
 @server.tool()
@@ -518,20 +585,6 @@ def list_cases() -> dict[str, Any]:
             "indicators": [{"ioc": m["value"], "type": m["type"], "score": m.get("last_score")} for m in members],
         })
     return {"cases": cases}
-
-
-@server.tool()
-def assign_case(ioc: str, case: str) -> dict[str, Any]:
-    """Put a cached IOC into a case (created if new). Empty ``case`` removes it from its case."""
-    found = _cached(ioc)
-    if isinstance(found, dict):
-        return found
-    _, value, _ = found
-    name = " ".join(case.split())[:80]
-    if name:
-        database.upsert_case(name)
-    database.set_ioc_case(value, name or None)
-    return {"ioc": value, "case": name or None}
 
 
 @server.tool()

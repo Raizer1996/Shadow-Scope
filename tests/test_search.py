@@ -71,10 +71,14 @@ def test_empty_query_lists_everything_by_score_unscored_last(db):
 
 
 def test_text_matches_each_place_and_says_where(db):
-    def where(q):
-        return {r["ioc"]: r["matched"] for r in _find(q=q)["rows"]}
+    def where(q, **params):
+        return {r["ioc"]: r["matched"] for r in _find(q=q, **params)["rows"]}
 
     assert where("evil.example") == {
+        "evil.example": ["indicator"],
+        "http://evil.example/login.php": ["indicator"],
+    }
+    assert where("evil.example", deep="true") == {
         "evil.example": ["indicator"],
         "http://evil.example/login.php": ["indicator"],
         "203.0.113.10": ["source data: shodan"],
@@ -83,16 +87,65 @@ def test_text_matches_each_place_and_says_where(db):
     assert where('"invoice phishing"') == {"evil.example": ["note"]}
     assert where("op-nov") == {"evil.example": ["case"]}
     assert where("c2") == {"203.0.113.10": ["tag"]}
-    assert where("emotet") == {"203.0.113.10": ["source field", "source data: threatfox"]}
-    assert where("bulletproof") == {"203.0.113.10": ["source data: shodan"]}
+    assert where("emotet") == {"203.0.113.10": ["source field"]}
+    assert where("emotet", deep="true") == {"203.0.113.10": ["source field", "source data: threatfox"]}
+    assert where("bulletproof") == {}                      # raw source text is opt-in
+    assert where("bulletproof", deep="true") == {"203.0.113.10": ["source data: shodan"]}
     assert where("zzz-not-there") == {}
 
 
-def test_words_are_anded_and_deep_can_be_switched_off(db):
+def test_words_are_anded_and_deep_is_opt_in(db):
     assert _values(q="evil login") == ["http://evil.example/login.php"]
     assert _values(q="emotet shady") == []
-    assert _values(q="bulletproof", deep="false") == []
-    assert _values(q="emotet", deep="false") == ["203.0.113.10"]  # still in the field index
+    assert _values(q="bulletproof") == [] and _values(q="bulletproof", deep="false") == []
+    assert _values(q="bulletproof", deep="true") == ["203.0.113.10"]
+    assert _values(q="emotet") == ["203.0.113.10"]                # the field index, not the raw text
+    assert search_mod.search("bulletproof")["rows"] == []         # the function's own default too
+
+
+def test_text_matches_whole_words_only(db):
+    """The review's case: ``tor`` matched every row through "vector", "monitor", "history"."""
+    ids = db
+    _db.add_note(ids["198.51.100.5"], "attack vector unclear, monitor the history")
+    _db.add_note(ids["192.0.2.77"], "Tor exit node (tor-exit list)")
+    _db.add_enrichment(ids["evil.example"], "otx", {"description": "Registrar history, a factory default"}, 0)
+    _db.add_enrichment(ids["203.0.113.10"], "abuseipdb", {"isTor": True, "usageType": "Tor exit"}, 0)
+
+    assert _values(q="tor") == ["192.0.2.77"]
+    assert _values(q="TOR", deep="true") == ["203.0.113.10", "192.0.2.77"]     # "Tor exit", not the isTor key
+    assert _values(q="vect") == [] and _values(q="vector") == ["198.51.100.5"]
+    # A * at an end lifts the limit on that side.
+    assert _values(q="vect*") == ["198.51.100.5"]
+    assert _values(q="*tor") == ["198.51.100.5", "192.0.2.77"]                 # vector, monitor / tor
+    assert _values(q="*isto*") == ["198.51.100.5"]                               # history
+    assert _values(q="*") == [] or _find(q="*")["terms"] == []                   # a lone * is no term
+    # Separators end a word: underscore, dot, hyphen.
+    assert _values(q="epoch5") == ["203.0.113.10"]
+    assert _values(q="win") == ["203.0.113.10"]                                  # win.emotet
+    assert _values(q="nov") == ["evil.example"]                                  # case op-nov
+    assert _values(q="exit") == ["192.0.2.77"]
+    # A phrase is held to the same rule at its ends.
+    assert _values(q='"exit node"') == ["192.0.2.77"]
+    assert _values(q='"xit node"') == []
+
+
+def test_an_indicator_is_still_found_by_any_part(db):
+    assert _values(q="113.10") == ["203.0.113.10"]
+    assert _values(q="vil.exam") == ["evil.example", "http://evil.example/login.php"]
+    assert _values(q="login.php") == ["http://evil.example/login.php"]
+
+
+def test_terms_that_do_not_end_in_a_letter_have_no_boundary_there(db):
+    _db.add_note(db["198.51.100.5"], "dropped payload.exe and c2.bad.example/gate")
+    assert _values(q=".exe") == ["198.51.100.5"]
+    assert _values(q="c2.bad.example/") == ["198.51.100.5"]
+    assert _values(q="payload") == ["198.51.100.5"] and _values(q="ayload.exe") == []
+
+
+def test_verdict_word_and_non_ascii_text(db):
+    _db.set_verdict(db["198.51.100.5"], "false_positive", "наш сканер")
+    assert _values(q="false") == ["198.51.100.5"]
+    assert _values(q="сканер") == ["198.51.100.5"] and _values(q="скан") == []
 
 
 def test_like_wildcards_in_the_query_are_literal(db):
