@@ -160,6 +160,17 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Search matches whole words, and the raw source text is opt-in.** A
+  three-letter word used to match almost every row: `tor` found
+  "vector", "monitor" and "history" anywhere in the stored provider
+  answers. A search word now matches text only as a whole word (`tor`
+  finds "Tor exit node" and `tor-exit`), while an indicator is still
+  found by any part of it (`113.70`). A `*` at either end lifts the
+  limit on that side (`emot*`, `*tor*`). `_`, `.` and `-` separate
+  words. Searching the raw text of every stored source answer (`deep`)
+  is now off unless asked for, in the dashboard (the **deep** pill),
+  `/api/ui/search` and the MCP tool `search_cache`; the indexed source
+  fields (malware family, registrar, tags) are always searched.
 - **Watch, Cases and Lists tabs hide while empty.** They sit under
   "+ MORE" until something is in them, and appear in the strip as soon
   as you watch an indicator, create a case or add a list entry. The
