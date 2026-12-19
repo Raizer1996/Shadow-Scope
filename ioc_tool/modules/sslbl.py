@@ -5,31 +5,43 @@ associated with malware C2 (Cobalt Strike, Quakbot, BazarLoader, etc.).
 Same vendor / pattern as the URLhaus, ThreatFox, MalwareBazaar, and
 Feodo modules.
 
-We mirror the JSON feed to disk and check incoming SHA-1 hashes
-against the local cache. SSLBL is keyed exclusively on SHA-1 — MD5 /
+abuse.ch publishes the certificate list as CSV only
+(``Listingdate,SHA1,Listingreason`` under ``#`` comment lines); there is
+no JSON file. We download the CSV, keep it on disk as a JSON list of
+``{"Listingdate", "SHA1", "Listingreason"}`` and check incoming SHA-1
+hashes against that copy. SSLBL is keyed exclusively on SHA-1 — MD5 /
 SHA-256 hashes never produce hits and return ``None`` without making a
 network call.
 
-API docs: https://sslbl.abuse.ch/blacklist/
-Feed URL: https://sslbl.abuse.ch/blacklist/sslblacklist.json
+The list holds certificates only: the server a certificate was seen on is
+not part of it, so ``dst_ip`` / ``dst_port`` are empty unless an entry
+carries them.
+
+Docs: https://sslbl.abuse.ch/blacklist/
+List: https://sslbl.abuse.ch/blacklist/sslblacklist.csv
 """
 
 from __future__ import annotations
 
+import contextlib
+import csv
 import json
 import os
+import re
 import time
 from typing import Any
 
 from ..core import http, paths
 
-FEED_URL = "https://sslbl.abuse.ch/blacklist/sslblacklist.json"
+FEED_URL = "https://sslbl.abuse.ch/blacklist/sslblacklist.csv"
 CACHE_FILE = os.path.join(paths.DATA_DIR, "sslbl_blacklist.json")
 _DEFAULT_TTL_HOURS = 24.0
 _TIMEOUT = 10  # preserve original tuned override
 
 # Per-source bucket — blocklist refreshed on 24h TTL, low-and-slow.
 _SOURCE = "sslbl"
+
+_SHA1_RE = re.compile(r"[0-9a-fA-F]{40}")
 
 
 def _ttl_seconds() -> float:
@@ -54,23 +66,50 @@ def _cache_is_stale() -> bool:
         return True
 
 
+def parse_csv(text: str) -> list[dict[str, str]]:
+    """Rows of the SSLBL certificate CSV as ``{"Listingdate", "SHA1", "Listingreason"}``.
+
+    Comment lines (``#``), blank lines and rows without a SHA-1 in the second
+    column are left out, so an error page parses to nothing.
+    """
+    rows: list[dict[str, str]] = []
+    lines = (line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+    for row in csv.reader(lines):
+        if len(row) < 2:
+            continue
+        sha1 = row[1].strip()
+        if not _SHA1_RE.fullmatch(sha1):
+            continue
+        rows.append({
+            "Listingdate": row[0].strip(),
+            "SHA1": sha1.lower(),
+            "Listingreason": row[2].strip() if len(row) > 2 else "",
+        })
+    return rows
+
+
 def refresh_blocklist() -> bool:
+    """Download the list and replace the local copy. False leaves the old copy as it is."""
     response = http.get(_SOURCE, FEED_URL, timeout=_TIMEOUT)
     if response is None:
         return False
     if response.status_code != 200:
         return False
     try:
-        payload = response.json()
-    except ValueError:
+        payload = parse_csv(response.text or "")
+    except (csv.Error, TypeError, ValueError):
         return False
-    if not isinstance(payload, list):
-        return False
+    if not payload:
+        return False  # an empty or unreadable answer must not wipe a good list
+    tmp = f"{CACHE_FILE}.tmp"
     try:
         os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
-        with open(CACHE_FILE, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f)
+        os.replace(tmp, CACHE_FILE)
     except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
         return False
     return True
 
