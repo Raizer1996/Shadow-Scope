@@ -95,6 +95,8 @@ def served(monkeypatch):
         return _Resp(b"", 404)
 
     monkeypatch.setattr(http, "get", fake_get)
+    # The small lists have their own tests; here `feeds update` leaves them alone.
+    monkeypatch.setattr(feeds, "update_lists", lambda **kwargs: [])
     return {"calls": calls, "bodies": bodies}
 
 
@@ -502,3 +504,73 @@ def test_api_sources_reports_the_feeds(served):
     state = {f["feed"]: f for f in body["feeds"]["items"]}
     assert state["urlhaus"]["present"] is True and state["threatfox"]["present"] is False
     assert KEY not in json.dumps(body)
+
+
+# ---------------------------------------------------------------------------
+# The small lists: one command prepares all local data
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def small_lists(monkeypatch, tmp_path):
+    from ioc_tool.modules import feodo, kev, sslbl, tor
+
+    calls: list[str] = []
+    for module, name in ((feodo, "feodo"), (sslbl, "sslbl"), (tor, "tor"), (kev, "kev")):
+        monkeypatch.setattr(module, "CACHE_FILE", str(tmp_path / f"{name}.dat"))
+
+    def writer(module, name, ok=True):
+        def refresh():
+            calls.append(name)
+            if ok:
+                with open(module.CACHE_FILE, "w") as handle:
+                    handle.write("[]")
+            return {"x": 1} if ok and name == "kev" else (ok or None)
+        return refresh
+
+    monkeypatch.setattr(feodo, "refresh_blocklist", writer(feodo, "feodo"))
+    monkeypatch.setattr(sslbl, "refresh_blocklist", writer(sslbl, "sslbl"))
+    monkeypatch.setattr(tor, "update_tor_list", writer(tor, "tor", ok=False))
+    monkeypatch.setattr(kev, "_download_catalog", writer(kev, "kev"))
+    return calls
+
+
+def test_update_lists_fetches_what_is_missing_and_skips_what_is_fresh(small_lists):
+    assert [row["present"] for row in feeds.lists_status()] == [False, False, False, False]
+    first = feeds.update_lists()
+    assert first == [
+        {"list": "feodo", "ok": True}, {"list": "sslbl", "ok": True},
+        {"list": "tor", "ok": False, "reason": "download failed"}, {"list": "kev", "ok": True},
+    ]
+    state = {row["list"]: row for row in feeds.lists_status()}
+    assert state["feodo"]["present"] and state["feodo"]["fresh"] and state["feodo"]["age_hours"] == 0.0
+    assert not state["tor"]["present"] and state["tor"]["age_hours"] is None
+
+    small_lists.clear()
+    second = feeds.update_lists()
+    assert small_lists == ["tor"]                                  # only the one still missing
+    assert second[0] == {"list": "feodo", "ok": True, "skipped": "fresh"}
+    small_lists.clear()
+    feeds.update_lists(force=True)
+    assert small_lists == ["feodo", "sslbl", "tor", "kev"]
+
+
+def test_cli_update_covers_the_lists_unless_a_feed_is_named(small_lists, monkeypatch, capsys):
+    from ioc_tool.ui import cli
+
+    monkeypatch.setenv("SHADOWSCOPE_FEEDS", "auto")
+    monkeypatch.setattr(http, "get", lambda key, address, **kw: _Resp(URLHAUS_CSV.encode()))
+    with pytest.raises(SystemExit) as stop:                        # the Tor list fails here
+        cli.handle_feeds(cli.build_parser().parse_args(["feeds", "update", "--json"]))
+    assert stop.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert [row["list"] for row in out["lists"]] == ["feodo", "sslbl", "tor", "kev"]
+    assert {row["list"]: row["present"] for row in out["lists_state"]}["kev"] is True
+
+    small_lists.clear()
+    cli.handle_feeds(cli.build_parser().parse_args(["feeds", "update", "urlhaus", "--force", "--json"]))
+    assert small_lists == [] and json.loads(capsys.readouterr().out)["lists"] == []
+
+    cli.handle_feeds(cli.build_parser().parse_args(["feeds", "status"]))
+    table = capsys.readouterr().out
+    assert "CISA KEV" in table and "Tor exits" in table

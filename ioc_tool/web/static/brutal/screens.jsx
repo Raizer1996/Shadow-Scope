@@ -181,7 +181,7 @@ function AddIndicatorsPanel({ setResults, fmt, onChanged }) {
 
 // ─────────── Indicators (everything stored locally: search, filter, add) ───────────
 
-const SEARCH_DEFAULTS = { q: "", type: "", min_score: "", verdict: "", case: "", watched: false, has_notes: false, since_days: "", min_change: "", deep: true, sort: "score" };
+const SEARCH_DEFAULTS = { q: "", type: "", min_score: "", verdict: "", case: "", watched: false, has_notes: false, since_days: "", min_change: "", deep: false, sort: "score" };
 const SEARCH_TYPES = ["ip", "domain", "url", "hash", "cve", "asn", "email"];
 
 function searchQueryString(f, extra) {
@@ -195,7 +195,7 @@ function searchQueryString(f, extra) {
   if (f.has_notes) p.set("has_notes", "true");
   if (f.since_days !== "") p.set("since_days", String(f.since_days));
   if (f.min_change !== "" && f.min_change != null) p.set("min_change", String(f.min_change));
-  if (!f.deep) p.set("deep", "false");
+  p.set("deep", f.deep ? "true" : "false");
   if (f.sort && f.sort !== "score") p.set("sort", f.sort);
   Object.entries(extra || {}).forEach(([k, v]) => p.set(k, String(v)));
   return p.toString();
@@ -302,7 +302,7 @@ function IndicatorsView({ results, setResults, setActiveIocId, setTab, onEnrich,
       <div className="batch-toolbar" style={{ flexWrap: "wrap", rowGap: 8 }}>
         <span className="bt-title">INDICATORS · {data ? data.total : "…"} {busy && <span className="dim">· loading</span>}</span>
         <input className="bt-search" autoFocus value={f.q} onChange={e => set({ q: e.target.value })} style={{ flex: "1 1 320px", maxWidth: "none" }}
-               placeholder={'search everything — indicator, note, case, tag, malware family, any text a source returned · "exact phrase"'} />
+               placeholder={'search — indicator, note, case, tag, malware family · whole words, word* for a prefix · "exact phrase"'} />
         <button className="btn-outline" onClick={saveFilter} disabled={!dirty} title="Save the current search and filters under a name">SAVE FILTER</button>
         <button className="btn-outline" onClick={exportCsv} disabled={rows.length === 0}>EXPORT .csv</button>
         <button className="btn-outline" onClick={reset} disabled={!dirty}>RESET</button>
@@ -351,7 +351,7 @@ function IndicatorsView({ results, setResults, setActiveIocId, setTab, onEnrich,
           <button className={`pill ${f.min_change !== "" ? "on" : ""}`} onClick={() => set({ min_change: f.min_change !== "" ? "" : 20 })}
                   title="Only indicators whose score moved by 20 or more, up or down, the last time it was recorded">|Δ| ≥ 20</button>
           <button className={`pill ${f.deep ? "on" : ""}`} onClick={() => set({ deep: !f.deep })}
-                  title="On: also search the full text of every cached source answer (finds org names, hostnames, URLs…). Off: only indicators, notes, cases, tags and families — faster on a big cache.">deep</button>
+                  title="On: also search the full text of every cached source answer (org names, hostnames, URLs…; more incidental hits). Off: only indicators, notes, cases, tags and families.">deep</button>
         </div>
         <div className="bt-group">
           <span className="bt-label">sort</span>

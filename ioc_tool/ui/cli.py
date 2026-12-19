@@ -17,6 +17,7 @@ from ..core import (
     feeds,
     parser,
     paths,
+    triage,
 )
 from ..core import (
     defang as defang_mod,
@@ -662,6 +663,17 @@ def handle_enrich(args: argparse.Namespace) -> None:
     if getattr(args, 'deep', False):
         wait_opt['deep'] = True
     deep_opt: dict[str, Any] = {'deep': True} if getattr(args, 'deep', False) else {}
+    only_raw = getattr(args, 'only', None)
+    if only_raw:
+        only_names, only_unknown = enrich.resolve_only(only_raw)
+        if only_unknown or not only_names:
+            err_console.print(
+                f"[red]--only: no such source: {', '.join(only_unknown) or '(none given)'}[/red]\n"
+                f"[dim]Sources: {', '.join(enrich.SOURCE_NAMES)}[/dim]"
+            )
+            sys.exit(2)
+        wait_opt['only'] = only_names
+        deep_opt['only'] = only_names
     machine_readable = want_json or want_csv or want_stix or want_md
     msg_console = err_console if machine_readable else console
 
@@ -855,6 +867,12 @@ def handle_enrich(args: argparse.Namespace) -> None:
                 "[dim]Some sources were rate-limited. Run again to fetch only what is missing "
                 "(the rest is cached), or add --wait to queue for them.[/dim]"
             )
+        only_named = next((res.get('only') for res in results if res.get('only')), None)
+        if only_named:
+            msg_console.print(
+                f"[dim]Asked only: {', '.join(only_named)}. Every other source shows its last stored "
+                "answer (or nothing when it was never asked); the score covers all of it.[/dim]"
+            )
         held_note = _held_note(results)
         if held_note:
             console.print(f"[dim]{held_note}[/dim]")
@@ -1006,6 +1024,90 @@ def handle_show(args: argparse.Namespace) -> None:
             )
 
 
+_TRIAGE_STYLE = {"block": "bold red", "watch": "yellow", "ignore": "green", "unknown": "dim"}
+
+
+def _read_text(path: str) -> str:
+    """A text file, or stdin for ``-``; UTF-16 / BOM aware like ``_read_text_lines``."""
+    if path == "-":
+        return sys.stdin.read()
+    return "\n".join(_read_text_lines(path))
+
+
+def handle_triage(args: argparse.Namespace) -> None:
+    """Rank the indicators of a text from local data; ``--live`` is the explicit second step.
+
+    Without ``--live`` nothing leaves this machine: no lookup, no download,
+    no database write.
+    """
+    try:
+        text = _read_text(args.file)
+    except OSError as exc:
+        err_console.print(f"[red]Cannot read {args.file}: {exc.strerror or exc}[/red]")
+        sys.exit(2)
+    result = triage.triage(text)
+    results = result["results"]
+    top = args.top if args.top and args.top > 0 else len(results)
+    looked_up = 0
+    if args.live:
+        wanted = [e for e in results[:top] if not e["allowlisted"]]
+        if wanted:
+            if not args.json:
+                err_console.print(f"Looking up {len(wanted)} indicator(s) at the providers…")
+            live = enrich.enrich_many([(e["ioc"], e["type"]) for e in wanted])
+            by_value = {str(r.get("ioc")).lower(): r for r in live if isinstance(r, dict)}
+            asked = {id(e) for e in wanted}
+            fresh = []
+            for entry in results:
+                answer = by_value.get(entry["ioc"].lower()) if id(entry) in asked else None
+                fresh.append(triage.apply_live(entry, answer) if answer else entry)
+            looked_up = sum(1 for e in fresh if e.get("live"))
+            results = triage.rank(fresh)
+            result["results"] = results
+            result["counts"] = {a: sum(1 for e in results if e["action"] == a) for a in triage.ACTIONS}
+            result["summary"] = triage.summarise(result)
+    shown = [dict(e) for e in results[:top]]
+    if args.defang:
+        for entry in shown:
+            entry["ioc"] = defang_mod.defang(entry["ioc"])
+            entry["why"] = defang_mod.defang(entry["why"])
+    if args.json:
+        print(json.dumps({
+            "total": result["total"],
+            "shown": len(shown),
+            "live_lookups": looked_up,
+            "counts": result["counts"],
+            "skipped": result["skipped"],
+            "local_data": result["local_data"],
+            "summary": result["summary"],
+            "results": shown,
+        }, indent=2))
+        return
+    if not results:
+        console.print("No indicators found." if not result["total"] else result["summary"])
+        return
+    t = Table(title=f"Triage: top {len(shown)} of {len(results)}")
+    t.add_column("#", justify="right")
+    t.add_column("Indicator", overflow="fold")
+    t.add_column("Type")
+    t.add_column("Seen", justify="right")
+    t.add_column("Score", justify="right")
+    t.add_column("Tier")
+    t.add_column("Do")
+    t.add_column("Why", overflow="fold")
+    for i, entry in enumerate(shown, 1):
+        style = _TRIAGE_STYLE.get(entry["action"], "")
+        t.add_row(
+            str(i), entry["ioc"], entry["type"], f"x{entry['seen']}", str(entry["score"]), entry["tier"],
+            f"[{style}]{entry['action']}[/{style}]" if style else entry["action"],
+            entry["why"] or "no local data",
+        )
+    console.print(t)
+    console.print(result["summary"], markup=False)
+    if not args.live and result["counts"]["unknown"]:
+        console.print("Add --live to look the shown indicators up at the providers (spends API quota).", markup=False)
+
+
 def _feeds_status_table() -> Table:
     t = Table(title="Offline feeds")
     t.add_column("Feed")
@@ -1029,6 +1131,15 @@ def _feeds_status_table() -> Table:
             str(row["age_hours"]) if row["age_hours"] is not None else "—",
             state,
         )
+    for row in feeds.lists_status():
+        if not row["present"]:
+            state = "[yellow]not downloaded[/yellow]"
+        elif row["fresh"]:
+            state = "[green]fresh[/green]"
+        else:
+            state = "[yellow]stale[/yellow]"
+        t.add_row(row["name"], row["file"], "—", "—",
+                  str(row["age_hours"]) if row["age_hours"] is not None else "—", state)
     return t
 
 
@@ -1048,10 +1159,18 @@ def handle_feeds(args: argparse.Namespace) -> None:
         if unknown:
             err_console.print(f"[red]No such feed: {', '.join(unknown)}. Feeds: {', '.join(feeds.FEEDS)}[/red]")
             sys.exit(2)
-        results = [feeds.update(name, force=bool(getattr(args, 'force', False))) for name in names]
+        force = bool(getattr(args, 'force', False))
+        results = [feeds.update(name, force=force) for name in names]
+        # With no feed named, the small keyless lists (Feodo, SSLBL, Tor, KEV) too.
+        lists = feeds.update_lists(force=force) if not getattr(args, 'feed', None) else []
         if as_json:
-            print(json.dumps({"results": results, "feeds": feeds.status()}, indent=2))
+            print(json.dumps({
+                "results": results, "lists": lists, "feeds": feeds.status(), "lists_state": feeds.lists_status(),
+            }, indent=2))
         else:
+            failed_lists = [row["list"] for row in lists if not row["ok"]]
+            if failed_lists:
+                err_console.print(f"[red]Lists not updated: {', '.join(failed_lists)}[/red]")
             for res in results:
                 name = feeds.FEEDS[res["feed"]].name
                 if res.get("skipped"):
@@ -1061,7 +1180,7 @@ def handle_feeds(args: argparse.Namespace) -> None:
                 else:
                     err_console.print(f"[red]{name}: not updated: {res.get('reason')}[/red]")
             console.print(_feeds_status_table())
-        if any(not res["ok"] for res in results):
+        if any(not res["ok"] for res in [*results, *lists]):
             sys.exit(1)
         return
     if as_json:
@@ -1069,6 +1188,7 @@ def handle_feeds(args: argparse.Namespace) -> None:
             "mode": feeds.mode(),
             "auth_key_set": _abusech.configured(),
             "feeds": feeds.status(),
+            "lists": feeds.lists_status(),
         }, indent=2))
         return
     console.print(_feeds_status_table())
@@ -1381,6 +1501,27 @@ def handle_cache(args: argparse.Namespace) -> None:
         console.print(f"[green]Cleared[/green] {removed} row(s)")
         return
 
+    if action == 'delete':
+        raw = defang_mod.refang(str(args.ioc or "").strip())
+        ioc_type = parser.detect_type(raw)
+        value = parser.normalize_value(raw, ioc_type) if ioc_type != 'unknown' else raw
+        ioc_id = database.get_ioc_id(value)
+        if ioc_id is None:
+            err_console.print(f"[yellow]Not stored: {value}[/yellow]")
+            sys.exit(1)
+        holds = database.ioc_footprint(int(ioc_id))
+        detail = ", ".join(f"{n} {label}" for label, n in holds.items() if n) or "no other rows"
+        if not getattr(args, 'yes', False):
+            console.print(f"[red]About to delete {value} and everything stored about it ({detail}).[/red]")
+            console.print("[dim]This cannot be undone. Block/allow list entries are kept.[/dim]")
+            confirm = Prompt.ask("Proceed?", choices=["y", "n"], default="n")
+            if confirm != "y":
+                console.print("[dim]Aborted — nothing deleted.[/dim]")
+                return
+        database.delete_ioc(value)
+        console.print(f"[green]Deleted[/green] {value} ({detail})")
+        return
+
     if action == 'reindex':
         # Pure side-table rebuild — does not touch enrichments. Safe to
         # run any time the extractor logic changes or the index gets out
@@ -1391,7 +1532,7 @@ def handle_cache(args: argparse.Namespace) -> None:
 
     # No action → show help.
     console.print(
-        "[yellow]cache: pick a subcommand — stats | prune | clear | reindex[/yellow]"
+        "[yellow]cache: pick a subcommand — stats | prune | clear | delete | reindex[/yellow]"
     )
 
 
@@ -1713,6 +1854,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=_DEEP_HELP,
     )
     p_enrich.add_argument(
+        '--only',
+        default=None,
+        metavar='SOURCES',
+        help=(
+            'Ask only these sources (comma-separated, e.g. virustotal,otx). Every other source '
+            'contributes its last stored answer and is not contacted; local checks always run'
+        ),
+    )
+    p_enrich.add_argument(
         '--webhook',
         default=None,
         help=(
@@ -1817,10 +1967,34 @@ def build_parser() -> argparse.ArgumentParser:
         help='Skip the confirmation prompt',
     )
 
+    p_cache_delete = cache_sub.add_parser(
+        'delete',
+        help='Remove one indicator and everything stored about it (answers, notes, history, verdict)',
+    )
+    p_cache_delete.add_argument('ioc', help='The indicator to remove (defanged input is fine)')
+    p_cache_delete.add_argument('--yes', action='store_true', default=False, help='Skip the confirmation prompt')
+
     cache_sub.add_parser(
         'reindex',
         help='Rebuild the enrichment_fields pivot index from the enrichments table',
     )
+
+    # triage — rank the indicators of a log or report from local data
+    p_triage = subparsers.add_parser(
+        'triage',
+        help='Rank the indicators in a file from local data only: block / watch / ignore / unknown',
+    )
+    p_triage.add_argument('file', help="Text file with indicators (a log, an alert, a report); '-' reads stdin")
+    p_triage.add_argument(
+        '--top', type=int, default=triage.TOP_DEFAULT,
+        help=f'How many to show (default {triage.TOP_DEFAULT}; 0 = all)',
+    )
+    p_triage.add_argument(
+        '--live', action='store_true', default=False,
+        help='Second step: look the shown indicators up at the providers (spends API quota), then rank again',
+    )
+    p_triage.add_argument('--json', action='store_true', default=False, help='Print JSON')
+    p_triage.add_argument('--defang', action='store_true', default=False, help='Defang indicators in the output')
 
     # feeds — the local copies of the abuse.ch dumps
     p_feeds = subparsers.add_parser(
@@ -1832,7 +2006,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_feeds_status.add_argument('--json', action='store_true', default=False, help='Print JSON')
     p_feeds_update = feeds_sub.add_parser(
         'update',
-        help='Download the feeds now (needs ABUSECH_AUTH_KEY); skips a feed that is still fresh',
+        help='Download the feeds (needs ABUSECH_AUTH_KEY) and the small lists now; skips what is still fresh',
     )
     p_feeds_update.add_argument(
         'feed', nargs='*', default=[],
@@ -2009,6 +2183,8 @@ def main() -> None:
         handle_cache(args)
     elif args.command == 'feeds':
         handle_feeds(args)
+    elif args.command == 'triage':
+        handle_triage(args)
     else:
         parser_arg.print_help()
 

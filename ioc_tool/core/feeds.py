@@ -583,6 +583,62 @@ def update_all(*, force: bool = False) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# The small lists (Feodo, SSLBL, Tor exits, CISA KEV)
+# ---------------------------------------------------------------------------
+#
+# Each of these modules downloads its own list the first time a live lookup
+# needs it. They are listed here so one command (``shadowscope feeds update``)
+# prepares everything a local check reads. No key needed, a few MB together.
+
+
+def _lists() -> dict[str, tuple[str, Any, Callable[[], bool]]]:
+    from ..modules import feodo, kev, sslbl, tor  # here: these modules import this package
+
+    return {
+        "feodo": ("Feodo", feodo, feodo.refresh_blocklist),
+        "sslbl": ("SSLBL", sslbl, sslbl.refresh_blocklist),
+        "tor": ("Tor exits", tor, tor.update_tor_list),
+        "kev": ("CISA KEV", kev, lambda: kev._download_catalog() is not None),
+    }
+
+
+def lists_status() -> list[dict[str, Any]]:
+    """One entry per small list: is the file there, how old, still fresh."""
+    out: list[dict[str, Any]] = []
+    for key, (name, module, _) in _lists().items():
+        try:
+            age: float | None = max(0.0, time.time() - os.path.getmtime(module.CACHE_FILE))
+            present = os.path.getsize(module.CACHE_FILE) > 0
+        except OSError:
+            age, present = None, False
+        out.append({
+            "list": key,
+            "name": name,
+            "file": os.path.basename(module.CACHE_FILE),
+            "present": present,
+            "age_hours": round(age / 3600, 1) if present and age is not None else None,
+            "fresh": present and not module._cache_is_stale(),
+        })
+    return out
+
+
+def update_lists(*, force: bool = False) -> list[dict[str, Any]]:
+    """Download the small lists that are missing or old. ``{list, ok, skipped?}`` each."""
+    state = {row["list"]: row for row in lists_status()}
+    out: list[dict[str, Any]] = []
+    for key, (_, _, refresh) in _lists().items():
+        if state[key]["fresh"] and not force:
+            out.append({"list": key, "ok": True, "skipped": "fresh"})
+            continue
+        try:
+            ok = bool(refresh())
+        except Exception:
+            ok = False
+        out.append({"list": key, "ok": ok} if ok else {"list": key, "ok": False, "reason": "download failed"})
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Lookup: reads the local copy, never the network
 # ---------------------------------------------------------------------------
 
