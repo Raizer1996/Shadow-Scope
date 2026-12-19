@@ -877,6 +877,9 @@ def ui_sources() -> dict[str, Any]:
         "env_warnings": env_warnings,
         # Local copies of the abuse.ch dumps: present, row count, age.
         "feeds": {"mode": feeds.mode(), "items": feeds.status()},
+        # Can the local model write a summary (server up, model installed)?
+        # The dashboard hides its summary checkbox when it cannot.
+        "llm": llm_mod.state(),
         "sources": sources,
         "total": len(sources),
         "ok": sum(1 for s in sources if s["status"] in ("ok", "local")),
