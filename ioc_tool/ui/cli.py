@@ -1484,6 +1484,27 @@ def handle_cache(args: argparse.Namespace) -> None:
         console.print(f"[green]Cleared[/green] {removed} row(s)")
         return
 
+    if action == 'delete':
+        raw = defang_mod.refang(str(args.ioc or "").strip())
+        ioc_type = parser.detect_type(raw)
+        value = parser.normalize_value(raw, ioc_type) if ioc_type != 'unknown' else raw
+        ioc_id = database.get_ioc_id(value)
+        if ioc_id is None:
+            err_console.print(f"[yellow]Not stored: {value}[/yellow]")
+            sys.exit(1)
+        holds = database.ioc_footprint(int(ioc_id))
+        detail = ", ".join(f"{n} {label}" for label, n in holds.items() if n) or "no other rows"
+        if not getattr(args, 'yes', False):
+            console.print(f"[red]About to delete {value} and everything stored about it ({detail}).[/red]")
+            console.print("[dim]This cannot be undone. Block/allow list entries are kept.[/dim]")
+            confirm = Prompt.ask("Proceed?", choices=["y", "n"], default="n")
+            if confirm != "y":
+                console.print("[dim]Aborted — nothing deleted.[/dim]")
+                return
+        database.delete_ioc(value)
+        console.print(f"[green]Deleted[/green] {value} ({detail})")
+        return
+
     if action == 'reindex':
         # Pure side-table rebuild — does not touch enrichments. Safe to
         # run any time the extractor logic changes or the index gets out
@@ -1494,7 +1515,7 @@ def handle_cache(args: argparse.Namespace) -> None:
 
     # No action → show help.
     console.print(
-        "[yellow]cache: pick a subcommand — stats | prune | clear | reindex[/yellow]"
+        "[yellow]cache: pick a subcommand — stats | prune | clear | delete | reindex[/yellow]"
     )
 
 
@@ -1919,6 +1940,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help='Skip the confirmation prompt',
     )
+
+    p_cache_delete = cache_sub.add_parser(
+        'delete',
+        help='Remove one indicator and everything stored about it (answers, notes, history, verdict)',
+    )
+    p_cache_delete.add_argument('ioc', help='The indicator to remove (defanged input is fine)')
+    p_cache_delete.add_argument('--yes', action='store_true', default=False, help='Skip the confirmation prompt')
 
     cache_sub.add_parser(
         'reindex',

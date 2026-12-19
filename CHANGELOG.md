@@ -7,6 +7,15 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Delete an indicator.** Until now a stored indicator could only lose
+  its source answers (`cache clear --ioc`); the row, its notes, verdict,
+  case membership, score history and watch entry stayed for good.
+  `shadowscope cache delete <ioc>` (asks first, `--yes` to skip), the
+  dashboard's Analyst section (**DELETE INDICATOR**, asks twice),
+  `DELETE /api/ui/ioc?ioc=` and the MCP tool `delete_ioc(ioc, confirm)`
+  (reports what would go until `confirm=true`) remove all of it in one
+  transaction. Block/allow list entries are rules about a pattern and
+  are kept. It cannot be undone.
 - **`shadowscope triage <file|->`: rank a pile of indicators from local
   data only.** Paste a log, an alert or a report: every indicator is
   counted, internal addresses and names are skipped, and the rest is

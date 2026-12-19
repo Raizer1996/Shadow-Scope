@@ -870,11 +870,12 @@ function AnalystBar({ ioc, setResults }) {
   const [draft, setDraft] = React.useState("");
   const [msg, setMsg] = React.useState(null);
   const [listed, setListed] = React.useState(ioc.listed || null);
+  const [armed, setArmed] = React.useState(false);   // delete asks twice
 
   React.useEffect(() => {
     setListed(ioc.listed || null);
     setVerdict(ioc.verdict || null); setNotes(ioc.notes || []); setWatch(ioc.watch || null);
-    setDraft(""); setMsg(null);
+    setDraft(""); setMsg(null); setArmed(false);
   }, [ioc.id]);
 
   // Keep the strip record in step so switching IOCs and back keeps the state.
@@ -972,6 +973,21 @@ function AnalystBar({ ioc, setResults }) {
           </React.Fragment>
         )}
         {listed && <span className="dim small">· score updates on the next enrich or reload</span>}
+      </div>
+      <div style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span className="chip-label" title="Remove this indicator and everything stored about it: source answers, notes, history, verdict, watch entry">STORED</span>
+        {armed ? (
+          <React.Fragment>
+            <span className="small" style={{ color: "var(--crit, #f43f5e)", fontWeight: 700 }}>DELETE FOR GOOD?</span>
+            <button type="button" style={btn(true, "var(--crit, #f43f5e)")} title="Cannot be undone"
+                    onClick={() => call(window.ssApi("DELETE", "/api/ui/ioc?ioc=" + encodeURIComponent(ioc.ioc)),
+                      () => { setArmed(false); if (setResults) setResults(prev => prev.filter(r => r.id !== ioc.id)); })}>YES, DELETE</button>
+            <button type="button" style={btn(false, "var(--ink-2)")} onClick={() => setArmed(false)}>KEEP</button>
+          </React.Fragment>
+        ) : (
+          <button type="button" style={btn(false, "var(--ink-2)")} title="Asks once more before anything is removed"
+                  onClick={() => setArmed(true)}>DELETE INDICATOR</button>
+        )}
       </div>
       {msg && <div className="small" style={{ color: "var(--bad, #ff7474)" }}>// {msg}</div>}
     </div>

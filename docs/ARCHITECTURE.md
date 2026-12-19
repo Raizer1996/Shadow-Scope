@@ -131,7 +131,7 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/data/ioc.db` | SQLite cache (gitignored) |
 | `ioc_tool/data/tor_nodes.txt` | Tor exit-node IP list (gitignored cache) |
 | `ioc_tool/data/cisa_kev.json` | CISA KEV catalog snapshot (gitignored cache, refreshed daily) |
-| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. `triage` ranks the indicators of a text from local data only (no provider calls). Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list` |
+| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. `triage` ranks the indicators of a text from local data only (no provider calls). Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list`, `delete_ioc` |
 | `ioc_tool/web/__init__.py` | REST API package marker |
 | `scripts/install-windows.ps1` | Per-user Windows installer (venv + launcher + user PATH + `.env`), `-DryRun` / `-Uninstall [-Purge]`; `install-windows.cmd` wraps it for cmd.exe / double-click |
 | `ioc_tool/web/api.py` | FastAPI app + routes — thin HTTP layer over `enrich_ioc_async` |
@@ -238,7 +238,7 @@ Shown as chips in the dashboard, a `Class:` line in the CLI detail view and Mark
 - **Freshness TTL**: 24 h (`core.enrich.should_refresh`), tunable via `CACHE_TTL_HOURS` env. Controls *refetch*, not deletion.
 - **Retention**: 90 d (default) — `enrichments` rows older than `RETENTION_DAYS` env are removed by the auto-prune janitor. Set `AUTO_PRUNE=0` to disable the in-process janitor (e.g. when you run `shadowscope cache prune` from cron instead).
 - **Auto-prune**: at most once per process per workspace per day; silent on failure so it can never break the enrichment path.
-- **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use).
+- **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use); `delete <ioc>` removes one indicator with everything stored about it (source answers, index rows, notes, tags and case membership, score history, watch entry, verdict; `database.delete_ioc`, one transaction, block/allow entries kept). The same delete is `DELETE /api/ui/ioc?ioc=` (dashboard: Analyst section, asks twice) and the MCP tool `delete_ioc`, which only reports until `confirm=true`.
 - **Effect**: repeat queries within freshness TTL hit cache → no API spend; long-term disk growth is bounded by retention.
 
 ### Offline feeds (`core/feeds.py`)

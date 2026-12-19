@@ -1416,6 +1416,20 @@ def _require_ioc_id(raw: str) -> tuple[int, str]:
     return ioc_id, value
 
 
+@app.delete("/api/ui/ioc", dependencies=[Depends(require_token)])
+def ui_ioc_delete(ioc: str = Query(..., min_length=1, description="Stored indicator to remove")) -> dict[str, Any]:
+    """Remove one indicator and everything stored about it. Cannot be undone.
+
+    Source answers, notes, case membership, score history, the watch entry
+    and the verdict go with it. Block/allow list entries stay.
+    """
+    _, value = _require_ioc_id(ioc)
+    removed = database.delete_ioc(value)
+    if removed is None:
+        raise HTTPException(status_code=404, detail=f"IOC {value!r} not found in cache")
+    return {"ioc": value, "deleted": True, "removed": removed}
+
+
 @app.get("/api/ui/related", dependencies=[Depends(require_token)])
 def ui_related(
     ioc: str = Query(..., min_length=1, description="Cached IOC to find relatives of"),

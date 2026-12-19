@@ -271,3 +271,23 @@ def test_triage_tool_is_local_and_compact(_isolated_db, monkeypatch):
 def test_triage_tool_refuses_oversized_text():
     out = mcp_server.triage("x" * (mcp_server._MAX_TEXT + 1))
     assert "too long" in out["error"]
+
+
+# ---------------------------------------------------------------------------
+# delete_ioc: reports first, deletes only when confirmed
+# ---------------------------------------------------------------------------
+
+
+def test_delete_ioc_needs_confirm(_isolated_db):
+    ioc_id = _db.add_or_update_ioc("203.0.113.10", "ip")
+    _db.add_enrichment(ioc_id, "OTX", {"pulses": 1}, 10)
+    _db.add_note(ioc_id, "keep or not?")
+
+    dry = mcp_server.delete_ioc("203[.]0[.]113[.]10")
+    assert dry["deleted"] is False and dry["would_remove"]["enrichments"] == 1 and dry["would_remove"]["notes"] == 1
+    assert _db.get_ioc_id("203.0.113.10") is not None
+
+    done = mcp_server.delete_ioc("203.0.113.10", confirm=True)
+    assert done["deleted"] is True and done["removed"]["notes"] == 1
+    assert _db.get_ioc_id("203.0.113.10") is None
+    assert mcp_server.delete_ioc("203.0.113.10", confirm=True)["cached"] is False

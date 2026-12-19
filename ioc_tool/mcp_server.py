@@ -482,6 +482,27 @@ def add_note(ioc: str, note: str) -> dict[str, Any]:
 
 
 @server.tool()
+def delete_ioc(ioc: str, confirm: bool = False) -> dict[str, Any]:
+    """Remove one indicator and everything stored about it from the local database.
+
+    Source answers, notes, case membership, score history, the watch entry
+    and the verdict go with it; block/allow list entries stay. It cannot be
+    undone, so the call only reports what would go until ``confirm=true``.
+    Ask the person before confirming.
+    """
+    found = _cached(ioc)
+    if isinstance(found, dict):
+        return found
+    ioc_id, value, _ = found
+    holds = database.ioc_footprint(ioc_id)
+    if not confirm:
+        return {"ioc": value, "deleted": False, "would_remove": holds,
+                "hint": "nothing deleted; call again with confirm=true once the person agrees"}
+    database.delete_ioc(value)
+    return {"ioc": value, "deleted": True, "removed": holds}
+
+
+@server.tool()
 def list_cases() -> dict[str, Any]:
     """Every case with its status, description and member indicators."""
     meta = database.get_case_meta()
