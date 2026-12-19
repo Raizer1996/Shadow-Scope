@@ -192,6 +192,8 @@ If pursuing one milestone at a time, these give the biggest SOC bang-per-buck:
 
 ## Done
 
+- [x] **WHOIS → RDAP** (2026-12-19, from the usage review) — `modules/rdap.py`: registry lookup over HTTPS via the IANA bootstrap table, answer mapped onto the WHOIS record's keys; python-whois stays as the fallback for TLDs without RDAP. `SHADOWSCOPE_RDAP=off` to skip.
+- [x] **MCP `context` line** (2026-12-19, from the usage review) — the compact MCP result carries the dashboard's CONTEXT facts as one string, so "what is this" no longer needs `verbose=true`. `web/_synthesis.py` `context_bits()` + `families()`. Also fixed: the dashboard line never showed a domain's registrar.
 - [x] **`enrich --only`** (2026-12-19) — ask only the named sources; the others contribute their last stored answer and are not contacted, local checks always run, the composite covers all of it. `enrich.SOURCE_NAMES` is the list of names (a test keeps it equal to what the pipeline plans). CLI `--only`, MCP `enrich_ioc(only=)`; not on the dashboard or the REST API.
 - [x] **LLM checkbox only when a model is there** (2026-12-19, from the usage review) — `llm.state()` probes the Ollama model list; the dashboard hides "LLM verdict" unless the server answers and the configured model is installed. Kept on purpose: `--summary` and `summary=true`.
 - [x] **MCP `record` tool** (2026-12-19, from the usage review) — `record(ioc, verdict, note, case)` replaces `set_verdict`, `add_note` and `assign_case`; validates first, writes all or nothing, returns the indicator's current verdict, case and notes. Open: the review's "about eight tools" would also fold the read tools.

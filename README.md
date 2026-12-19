@@ -20,7 +20,7 @@
   - **IPQualityScore** — Fraud and risk scoring
   - **IPinfo** — Organization and ASN details
   - **Tor Detection** — Identifies active Tor exit nodes
-  - **WHOIS** — Domain creation dates and registrar info
+  - **WHOIS** — Domain creation dates and registrar info, read over RDAP (HTTPS, from the domain's own registry); WHOIS on port 43 only for TLDs without RDAP
   - **URLhaus** — abuse.ch malicious URL database (free abuse.ch Auth-Key)
   - **ThreatFox (abuse.ch)** — fresh community-shared IOCs (free abuse.ch Auth-Key)
   - **MalwareBazaar (abuse.ch)** — hash → malware family + sample metadata (free abuse.ch Auth-Key)

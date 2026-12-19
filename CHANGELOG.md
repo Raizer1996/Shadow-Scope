@@ -7,6 +7,15 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **MCP results carry a `context` line.** The compact `enrich_ioc` /
+  `enrich_many` / `extract_and_enrich` / `show_cached` result used to
+  say what the sources scored but not what the indicator *is*; that
+  took a `verbose=true` call (tens of kilobytes for an IP). It now has
+  one line with the dashboard's CONTEXT facts: city, country, network
+  and reverse name for an IP; registrar and age for a domain; file
+  name, type and size for a hash; CVSS, EPSS and KEV for a CVE; the
+  linked malware family. Host names in it are defanged with
+  `defang_output=true`. Built by `_synthesis.context_bits()`.
 - **`enrich --only <sources>`: ask just the sources you name.**
   `shadowscope enrich <ioc> --only virustotal,otx` contacts only those
   sources (a named scarce source is asked even when the spend rules
@@ -135,6 +144,10 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The dashboard's CONTEXT line never showed a domain's registrar.**
+  It read `core.registrar`; the value sits under `core.registration`.
+  The registration date now also falls back to VirusTotal's when WHOIS
+  has none. Asset version 148.
 - **Dashboard "CDN-fronted" chip** fired on any indicator whose raw
   payloads contained a provider's name anywhere, including a Tor exit
   whose pulses mentioned a CDN. It is now driven by the class labels.
@@ -171,6 +184,17 @@ versioning follows [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Domain registration data comes over RDAP; WHOIS is the fallback.**
+  WHOIS on port 43 is plain text in a different layout per registry,
+  and does not pass a web proxy. The `WHOIS` source now asks the
+  domain's registry over RDAP (HTTPS + JSON), found through the IANA
+  bootstrap file (kept locally for a week), so the domain goes to its
+  own registry only. The record keeps its keys (`creation_date`,
+  `registrar`, `name_servers`, ...) and gains `source: "rdap"` and
+  `rdap_server`; dates are always naive-UTC ISO text. A registry's
+  "not found" is a no-hit. TLDs without an RDAP service, and a
+  registry whose service fails, still go through python-whois.
+  `SHADOWSCOPE_RDAP=off` restores WHOIS only.
 - **The dashboard's "LLM verdict" checkbox is shown only when it can
   work.** Ticked without a model behind it, it switched the lookup to
   the slower non-streaming path and added nothing. The server now asks
