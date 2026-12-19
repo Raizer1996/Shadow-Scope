@@ -376,10 +376,13 @@ function enrichContextBits(ioc, fmt) {
     const ports = (g.ports || []).length;
     if (ports) bits.push(`${ports} open port${ports === 1 ? "" : "s"}`);
   } else if (ioc.type === "domain") {
+    // The registrar and the date sit under core.registration (WHOIS first, then VirusTotal).
+    const reg = core.registration || {};
     const whois = (mods.WHOIS && mods.WHOIS.data) || {};
     const nrd = ((mods.Heuristics && mods.Heuristics.data) || {}).nrd || {};
-    if (core.registrar) bits.push("registrar " + core.registrar);
-    if (whois.creation_date) bits.push("registered " + day(whois.creation_date) + (nrd.age_days != null ? ` (${nrd.age_days} d ago)` : ""));
+    const created = reg.creation_date || whois.creation_date;
+    if (reg.registrar) bits.push("registrar " + reg.registrar);
+    if (created) bits.push("registered " + day(created) + (nrd.age_days != null ? ` (${nrd.age_days} d ago)` : ""));
     else if (nrd.age_days != null) bits.push(`${nrd.age_days} d old`);
     const records = (core.dns_records || []).length;
     if (records) bits.push(`${records} DNS record${records === 1 ? "" : "s"}`);
@@ -870,11 +873,12 @@ function AnalystBar({ ioc, setResults }) {
   const [draft, setDraft] = React.useState("");
   const [msg, setMsg] = React.useState(null);
   const [listed, setListed] = React.useState(ioc.listed || null);
+  const [armed, setArmed] = React.useState(false);   // delete asks twice
 
   React.useEffect(() => {
     setListed(ioc.listed || null);
     setVerdict(ioc.verdict || null); setNotes(ioc.notes || []); setWatch(ioc.watch || null);
-    setDraft(""); setMsg(null);
+    setDraft(""); setMsg(null); setArmed(false);
   }, [ioc.id]);
 
   // Keep the strip record in step so switching IOCs and back keeps the state.
@@ -972,6 +976,21 @@ function AnalystBar({ ioc, setResults }) {
           </React.Fragment>
         )}
         {listed && <span className="dim small">· score updates on the next enrich or reload</span>}
+      </div>
+      <div style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span className="chip-label" title="Remove this indicator and everything stored about it: source answers, notes, history, verdict, watch entry">STORED</span>
+        {armed ? (
+          <React.Fragment>
+            <span className="small" style={{ color: "var(--crit, #f43f5e)", fontWeight: 700 }}>DELETE FOR GOOD?</span>
+            <button type="button" style={btn(true, "var(--crit, #f43f5e)")} title="Cannot be undone"
+                    onClick={() => call(window.ssApi("DELETE", "/api/ui/ioc?ioc=" + encodeURIComponent(ioc.ioc)),
+                      () => { setArmed(false); if (setResults) setResults(prev => prev.filter(r => r.id !== ioc.id)); })}>YES, DELETE</button>
+            <button type="button" style={btn(false, "var(--ink-2)")} onClick={() => setArmed(false)}>KEEP</button>
+          </React.Fragment>
+        ) : (
+          <button type="button" style={btn(false, "var(--ink-2)")} title="Asks once more before anything is removed"
+                  onClick={() => setArmed(true)}>DELETE INDICATOR</button>
+        )}
       </div>
       {msg && <div className="small" style={{ color: "var(--bad, #ff7474)" }}>// {msg}</div>}
     </div>

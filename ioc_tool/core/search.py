@@ -2,18 +2,24 @@
 
 One query answers "where have I seen this?" over: indicator values, analyst
 verdicts and their notes, free notes, case names, tags, the indexed source
-fields (malware family, registrar, source tags) and — when ``deep`` is on —
-the raw text of every cached source answer.
+fields (malware family, registrar, source tags) and — only when ``deep`` is
+asked for — the raw text of every cached source answer.
 
-Free text is split into words; every word must match somewhere (AND), each
-as a case-insensitive substring. ``"quoted phrases"`` stay together. The
-structured filters (type, score, verdict, case, …) narrow the same result.
+Free text is split into words; every word must match somewhere (AND),
+case-insensitively. A word matches an indicator value anywhere inside it
+(``113.70`` finds the address), but text only as a whole word: ``tor``
+finds "Tor exit node" and ``tor-exit``, not "vector" or "monitor". A ``*``
+at either end lifts that limit on that side (``emot*``, ``*tor*``).
+``"quoted phrases"`` stay together. The structured filters (type, score,
+verdict, case, …) narrow the same result.
 """
 
 from __future__ import annotations
 
 import re
+import sqlite3
 from datetime import datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 from . import database, score
@@ -43,21 +49,33 @@ _CHANGE_SQL = (
     "ORDER BY b.id DESC LIMIT 1)"
 )
 
-# (label shown to the user, SQL that is true when the bound pattern matches)
+# A word character for matching: letters and digits of any script. "_", "."
+# and "-" separate words, so "false" finds "false_positive".
+_WORD_CHAR = r"[^\W_]"
+
+
+def _text(expr: str) -> str:
+    """SQL: the term is in ``expr`` as a whole word (LIKE narrows first, cheaply)."""
+    return f"(LOWER({expr}) LIKE :p ESCAPE '\\' AND ss_word(:w, {expr}))"
+
+
+_VERDICT = _text("COALESCE(i.verdict, '')")
+_VERDICT_NOTE = _text("COALESCE(i.verdict_note, '')")
+_CASE_NAME = _text("COALESCE(t.case_name, '')")
+_TAG = _text("COALESCE(t.tag, '')")
+_TAG_NOTE = _text("COALESCE(t.note, '')")
+
+# (label shown to the user, SQL that is true when the bound term matches)
 _FIELD_MATCHERS: tuple[tuple[str, str], ...] = (
+    # An indicator is found by any part of it: "113.70", "evil", a hash prefix.
     ("indicator", "LOWER(i.value) LIKE :p ESCAPE '\\'"),
-    ("verdict", "(LOWER(COALESCE(i.verdict, '')) LIKE :p ESCAPE '\\' "
-                "OR LOWER(COALESCE(i.verdict_note, '')) LIKE :p ESCAPE '\\')"),
-    ("note", "EXISTS (SELECT 1 FROM ioc_notes n WHERE n.ioc_id = i.id AND LOWER(n.body) LIKE :p ESCAPE '\\')"),
-    ("case", "EXISTS (SELECT 1 FROM ioc_tags t WHERE t.ioc_id = i.id "
-             "AND LOWER(COALESCE(t.case_name, '')) LIKE :p ESCAPE '\\')"),
-    ("tag", "EXISTS (SELECT 1 FROM ioc_tags t WHERE t.ioc_id = i.id AND "
-            "(LOWER(COALESCE(t.tag, '')) LIKE :p ESCAPE '\\' OR LOWER(COALESCE(t.note, '')) LIKE :p ESCAPE '\\'))"),
-    ("source field", "EXISTS (SELECT 1 FROM enrichment_fields f WHERE f.ioc_id = i.id "
-                     "AND LOWER(f.value) LIKE :p ESCAPE '\\')"),
+    ("verdict", f"({_VERDICT} OR {_VERDICT_NOTE})"),
+    ("note", f"EXISTS (SELECT 1 FROM ioc_notes n WHERE n.ioc_id = i.id AND {_text('n.body')})"),
+    ("case", f"EXISTS (SELECT 1 FROM ioc_tags t WHERE t.ioc_id = i.id AND {_CASE_NAME})"),
+    ("tag", f"EXISTS (SELECT 1 FROM ioc_tags t WHERE t.ioc_id = i.id AND ({_TAG} OR {_TAG_NOTE}))"),
+    ("source field", f"EXISTS (SELECT 1 FROM enrichment_fields f WHERE f.ioc_id = i.id AND {_text('f.value')})"),
 )
-_DEEP_MATCHER = ("source data", "EXISTS (SELECT 1 FROM enrichments e WHERE e.ioc_id = i.id "
-                                "AND LOWER(e.data) LIKE :p ESCAPE '\\')")
+_DEEP_MATCHER = ("source data", f"EXISTS (SELECT 1 FROM enrichments e WHERE e.ioc_id = i.id AND {_text('e.data')})")
 
 
 def parse_terms(q: str | None) -> list[str]:
@@ -69,7 +87,7 @@ def parse_terms(q: str | None) -> list[str]:
             continue
         # Let a defanged paste (1[.]2[.]3[.]4, hxxp://…) find the real value.
         term = defang_mod.refang(raw).lower()[:MAX_TERM_LEN]
-        if term and term not in terms:
+        if term.strip("*") and term not in terms:
             terms.append(term)
         if len(terms) >= MAX_TERMS:
             break
@@ -77,8 +95,37 @@ def parse_terms(q: str | None) -> list[str]:
 
 
 def _like(term: str) -> str:
-    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    escaped = term.strip("*").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+@lru_cache(maxsize=256)
+def _word_re(term: str) -> re.Pattern[str]:
+    """The term as a whole word; a ``*`` at an end lifts the limit on that side.
+
+    The limit only applies where the term itself ends in a letter or digit:
+    ``.exe`` or ``c2.bad.example/`` have nothing to be a word boundary of.
+    """
+    core = term.strip("*")
+    left = "" if term.startswith("*") or not re.match(_WORD_CHAR, core[:1]) else f"(?<!{_WORD_CHAR})"
+    right = "" if term.endswith("*") or not re.match(_WORD_CHAR, core[-1:]) else f"(?!{_WORD_CHAR})"
+    return re.compile(left + re.escape(core) + right, re.IGNORECASE)
+
+
+def _ss_word(term: Any, text: Any) -> int:
+    if not term or text is None:
+        return 0
+    return 1 if _word_re(str(term)).search(str(text)) else 0
+
+
+def _connect() -> sqlite3.Connection:
+    conn = database.get_db_connection()
+    conn.create_function("ss_word", 2, _ss_word, deterministic=True)
+    return conn
+
+
+def _bind(sql: str, n: int) -> str:
+    return sql.replace(":p", f":t{n}").replace(":w", f":w{n}")
 
 
 def search(
@@ -93,12 +140,15 @@ def search(
     has_notes: bool | None = None,
     since_days: int | None = None,
     min_change: int | None = None,
-    deep: bool = True,
+    deep: bool = False,
     sort: str = "score",
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
     """Run a search. Returns ``{"total", "terms", "rows"}``.
+
+    ``deep`` also reads the raw text of every stored source answer. It is
+    off unless asked for: that text is large and full of incidental words.
 
     ``verdict`` / ``case`` accept a concrete value, ``"any"`` (has one) or
     ``"none"`` (has none). ``min_change`` keeps indicators whose score moved
@@ -112,9 +162,9 @@ def search(
     params: dict[str, Any] = {}
 
     for n, term in enumerate(terms):
-        key = f"t{n}"
-        params[key] = _like(term)
-        where.append("(" + " OR ".join(sql.replace(":p", f":{key}") for _, sql in matchers) + ")")
+        params[f"t{n}"] = _like(term)
+        params[f"w{n}"] = term
+        where.append("(" + " OR ".join(_bind(sql, n) for _, sql in matchers) + ")")
 
     wanted = [t for t in (types or []) if t in TYPES]
     if wanted:
@@ -156,7 +206,7 @@ def search(
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     order = SORTS.get(sort, SORTS["score"])
-    conn = database.get_db_connection()
+    conn = _connect()
     try:
         total = int(conn.execute(f"SELECT COUNT(*) AS n FROM iocs i{where_sql}", params).fetchone()["n"])
         rows = [dict(r) for r in conn.execute(
@@ -175,16 +225,18 @@ def search(
                     if label in matched:
                         continue
                     hit = conn.execute(
-                        f"SELECT 1 FROM iocs i WHERE i.id = :id AND {sql}", {"id": r["id"], "p": _like(term)}
+                        f"SELECT 1 FROM iocs i WHERE i.id = :id AND {sql}",
+                        {"id": r["id"], "p": _like(term), "w": term},
                     ).fetchone()
                     if hit:
                         matched.append(label)
             # Say *which* source answered with the text, not just "source data".
             if "source data" in matched and terms:
-                clause = " OR ".join(f"LOWER(e.data) LIKE :s{n} ESCAPE '\\'" for n in range(len(terms)))
+                clause = " OR ".join(_bind(_text("e.data"), n) for n in range(len(terms)))
                 srcs = conn.execute(
                     f"SELECT DISTINCT e.source FROM enrichments e WHERE e.ioc_id = :id AND ({clause}) ORDER BY e.source",
-                    {"id": r["id"], **{f"s{n}": _like(t) for n, t in enumerate(terms)}},
+                    {"id": r["id"], **{f"t{n}": _like(t) for n, t in enumerate(terms)},
+                     **{f"w{n}": t for n, t in enumerate(terms)}},
                 ).fetchall()
                 matched[matched.index("source data")] = "source data: " + ", ".join(s["source"] for s in srcs[:6])
             last_score = r["last_score"]

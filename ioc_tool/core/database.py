@@ -830,6 +830,26 @@ def get_ioc_id(value):
     conn.close()
     return row['id'] if row else None
 
+def get_ioc_row(value: str) -> dict | None:
+    """The iocs row for a value: ``{id, value, type, last_seen, last_score}``.
+
+    The value as given first, then lower-cased (hashes and hosts are stored
+    lower-cased, and are often pasted otherwise). None when not stored.
+    """
+    conn = get_db_connection()
+    try:
+        for candidate in dict.fromkeys((value, value.lower())):
+            row = conn.execute(
+                'SELECT id, value, type, last_seen, last_score FROM iocs WHERE value = ?',
+                (candidate,),
+            ).fetchone()
+            if row:
+                return dict(row)
+    finally:
+        conn.close()
+    return None
+
+
 def add_enrichment(ioc_id, source, data, score):
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -1116,6 +1136,55 @@ def clear_enrichments(
     conn.commit()
     conn.close()
     return max(0, removed)
+
+
+# What belongs to one indicator, child tables first. ``user_lists`` is not
+# here on purpose: a block/allow entry is a rule about a pattern, not a
+# record of this indicator, and it stays until the person removes it.
+_IOC_CHILD_TABLES: tuple[tuple[str, str], ...] = (
+    ("fields", "enrichment_fields"),
+    ("enrichments", "enrichments"),
+    ("notes", "ioc_notes"),
+    ("tags", "ioc_tags"),
+    ("history", "score_history"),
+    ("watch", "watchlist"),
+)
+
+
+def ioc_footprint(ioc_id: int) -> dict[str, int]:
+    """How many rows each table holds for one indicator (what a delete removes)."""
+    conn = get_db_connection()
+    try:
+        return {
+            label: int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE ioc_id = ?", (ioc_id,)).fetchone()[0])
+            for label, table in _IOC_CHILD_TABLES
+        }
+    finally:
+        conn.close()
+
+
+def delete_ioc(value: str) -> dict[str, int] | None:
+    """Remove an indicator and everything stored about it, in one transaction.
+
+    Source answers, the search index, notes, tags and case membership, score
+    history, the watch entry, the verdict and the indicator row itself.
+    Returns the number of rows removed per table, or ``None`` when the
+    indicator is not stored. Block/allow list entries are not touched.
+    """
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id FROM iocs WHERE value = ?", (value,)).fetchone()
+        if row is None:
+            return None
+        ioc_id = int(row[0])
+        removed: dict[str, int] = {}
+        with conn:
+            for label, table in _IOC_CHILD_TABLES:
+                removed[label] = max(0, conn.execute(f"DELETE FROM {table} WHERE ioc_id = ?", (ioc_id,)).rowcount)
+            conn.execute("DELETE FROM iocs WHERE id = ?", (ioc_id,))
+        return removed
+    finally:
+        conn.close()
 
 
 def cache_stats() -> dict:

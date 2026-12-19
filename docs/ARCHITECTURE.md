@@ -86,10 +86,12 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | Path | Purpose |
 |------|---------|
 | `ioc_tool/main.py` | Entry point: loads `.env` (location from `core/paths.py`), forces UTF-8 stdio on Windows, hands off to `ui.cli.main()` |
-| `ioc_tool/ui/cli.py` | Argparse subcommands (`enrich`, `show`, `shodan`, `cases`, `history`, `diff`, `watch`, `cache`, `serve`, `supervise`); no arguments prints the list |
+| `ioc_tool/ui/cli.py` | Argparse subcommands (`enrich`, `triage`, `show`, `shodan`, `cases`, `history`, `diff`, `watch`, `cache`, `feeds`, `serve`, `supervise`); no arguments prints the list |
 | `ioc_tool/core/parser.py` | Detect IOC type from string |
+| `ioc_tool/core/triage.py` | Triage: finds and counts the indicators of a text, checks each against local data only (own lists, Feodo / SSLBL / Tor / KEV, offline feeds, cache) and ranks them with `block` / `watch` / `ignore` / `unknown`. No request, no download, no database write |
+| `ioc_tool/core/feeds.py` | Offline feeds: downloads the URLhaus and ThreatFox dumps, keeps them in `data/feeds.db`, answers lookups from that copy. Never downloads on a lookup; never logs or stores the download address (it holds the Auth-Key) |
 | `ioc_tool/core/related.py` | Related indicators for one cached IOC (same case / family / network / domain, hosts named in its data, shared tags). Reads SQLite only |
-| `ioc_tool/core/search.py` | Search over the local cache (indicators, verdicts, notes, cases, tags, indexed fields, raw source text) with structured filters. Reads SQLite only |
+| `ioc_tool/core/search.py` | Search over the local cache (indicators, verdicts, notes, cases, tags, indexed fields; raw source text only with `deep`) with structured filters. A word matches an indicator by any part and text as a whole word (`ss_word`, a Python function registered on the connection, behind a `LIKE` pre-filter; `*` at an end lifts the limit). Reads SQLite only |
 | `ioc_tool/core/urlinfo.py` | Local structure analysis, no network: `analyse_url` (host / port / path / extension / parameters + flags) and `analyse_email` (free / disposable provider, role mailbox, look-alike domain). Persisted as the `URL` and `Email` modules |
 | `ioc_tool/core/screenshots.py` | urlscan.io screenshots on demand: lists scans from the cached answer, fetches `urlscan.io/screenshots/<uuid>.png` through `core.http` for ids that belong to the indicator, PNG/size checks, disk cache |
 | `ioc_tool/core/usage.py` | Quota meter: per-source, per-UTC-day tally of requests sent through `core.http` (`api_usage`), optional quotas (`SHADOWSCOPE_QUOTAS`). Recording never raises and never creates a database |
@@ -113,7 +115,8 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/modules/ip_quality_score.py` | IPQS fraud score |
 | `ioc_tool/modules/ipinfo_mod.py` | IPinfo ASN/org/geo |
 | `ioc_tool/modules/tor.py` | Match against Tor exit-node list |
-| `ioc_tool/modules/whois_mod.py` | Domain WHOIS lookup |
+| `ioc_tool/modules/whois_mod.py` | Domain registration data: RDAP first (`rdap.py`), WHOIS on port 43 as the fallback |
+| `ioc_tool/modules/rdap.py` | RDAP domain lookup at the registry named by the IANA bootstrap file; maps the answer onto the WHOIS record's keys |
 | `ioc_tool/modules/urlhaus.py` | abuse.ch URLhaus malicious URL / host lookup (no API key) |
 | `ioc_tool/modules/threatfox.py` | abuse.ch ThreatFox IOC lookup (ip/domain/url/hash, no API key) |
 | `ioc_tool/modules/malwarebazaar.py` | abuse.ch MalwareBazaar hash lookup (sample + family, no API key) |
@@ -129,7 +132,7 @@ In a batch, `_SpendTurns` keeps the spend order intact: a bucket with free token
 | `ioc_tool/data/ioc.db` | SQLite cache (gitignored) |
 | `ioc_tool/data/tor_nodes.txt` | Tor exit-node IP list (gitignored cache) |
 | `ioc_tool/data/cisa_kev.json` | CISA KEV catalog snapshot (gitignored cache, refreshed daily) |
-| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `set_verdict`, `add_note`, `list_cases`, `assign_case`, `watchlist`, `user_list` |
+| `ioc_tool/mcp_server.py` | MCP server (`shadowscope-mcp`, stdio) — in-process tools `enrich_ioc`, `enrich_many`, `extract_and_enrich`, `show_cached`, `list_sources`, `cache_stats` for agents such as Claude Code. Needs the `mcp` extra. `triage` ranks the indicators of a text from local data only (no provider calls). Analyst tools (local database only, no provider calls): `search_cache`, `related_indicators`, `ioc_timeline`, `report`, `record` (verdict, note and case in one call), `list_cases`, `watchlist`, `user_list`, `delete_ioc` |
 | `ioc_tool/web/__init__.py` | REST API package marker |
 | `scripts/install-windows.ps1` | Per-user Windows installer (venv + launcher + user PATH + `.env`), `-DryRun` / `-Uninstall [-Purge]`; `install-windows.cmd` wraps it for cmd.exe / double-click |
 | `ioc_tool/web/api.py` | FastAPI app + routes — thin HTTP layer over `enrich_ioc_async` |
@@ -236,8 +239,48 @@ Shown as chips in the dashboard, a `Class:` line in the CLI detail view and Mark
 - **Freshness TTL**: 24 h (`core.enrich.should_refresh`), tunable via `CACHE_TTL_HOURS` env. Controls *refetch*, not deletion.
 - **Retention**: 90 d (default) — `enrichments` rows older than `RETENTION_DAYS` env are removed by the auto-prune janitor. Set `AUTO_PRUNE=0` to disable the in-process janitor (e.g. when you run `shadowscope cache prune` from cron instead).
 - **Auto-prune**: at most once per process per workspace per day; silent on failure so it can never break the enrichment path.
-- **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use).
+- **Manual maintenance**: `shadowscope cache stats|prune|clear` — `stats` shows row counts + on-disk size + per-source breakdown; `prune` accepts `--older-than 30d|12h|...` plus `--keep-last N` to cap per-(ioc, source) history; `clear` wipes by `--source`, `--ioc`, or `--all` (exactly one filter required, `--yes` for non-interactive use); `delete <ioc>` removes one indicator with everything stored about it (source answers, index rows, notes, tags and case membership, score history, watch entry, verdict; `database.delete_ioc`, one transaction, block/allow entries kept). The same delete is `DELETE /api/ui/ioc?ioc=` (dashboard: Analyst section, asks twice) and the MCP tool `delete_ioc`, which only reports until `confirm=true`.
 - **Effect**: repeat queries within freshness TTL hit cache → no API spend; long-term disk growth is bounded by retention.
+
+### Registration data: RDAP, then WHOIS
+
+The `WHOIS` source reads a domain's registration over RDAP (`modules/rdap.py`). The registry to ask comes from the IANA bootstrap file (`https://data.iana.org/rdap/dns.json`), kept as `data/rdap_dns.json` for a week (a stale copy is used when IANA does not answer), so a domain is sent to its own registry only. The registrable name is asked (`a.b.shop.example` -> `shop.example`). `to_record()` maps the answer onto the keys the WHOIS record always had (`creation_date`, `expiration_date`, `updated_date` as naive-UTC ISO text, `registrar`, `name_servers`, `status`, `dnssec`, and `org` / `country` when not redacted) plus `source: "rdap"` and `rdap_server`, so scoring, the new-domain heuristic, the timeline and the dashboard are unchanged. A 404 from the registry means the name does not exist (no hit). When the TLD has no RDAP service, or the service fails, `whois_mod` falls back to python-whois on port 43. `SHADOWSCOPE_RDAP=off` skips RDAP. Requests are counted under the `rdap` source key; the stored source key stays `whois`.
+
+### Context line
+
+`web/_synthesis.py` `context_bits(ioc_type, value, modules, geo)` returns the short facts that say what an indicator is (hosting and network for an IP, registrar and age for a domain, file name / type / size for a hash, CVSS / EPSS / KEV for a CVE, host of a URL, linked malware families from `families()`). The MCP server joins them into the `context` field of its compact results. The dashboard builds the same line in `enrichContextBits` (`brutal/enrich-view.jsx`); the two are kept alike by hand.
+
+### Asking only some sources (`only`)
+
+`enrich_ioc(..., only=[...])` (CLI `--only`, MCP `enrich_ioc(only=)`) sets `only_ctx` for the run. `_run_source` then answers for a source that was not named with its last stored row, whatever its age, and never calls its fetcher; a source with no stored row is simply absent. Sources in `LOCAL_SOURCES` (Tor, Feodo, SSLBL, KEV, URL, Email) are never switched off: the indicator is not sent anywhere (at most a public list is downloaded again). Source staging is off for such a run, so a named scarce source is asked. The composite and the stored score are computed over fresh and stored answers together, and the result carries `only`. `SOURCE_NAMES` lists every name; unknown names raise `ValueError` before any lookup.
+
+### Offline feeds (`core/feeds.py`)
+
+abuse.ch publishes the URLhaus and ThreatFox databases as files. A copy on this machine answers a lookup without sending the indicator anywhere and without a query.
+
+| Feed | File | Holds | Looked up by |
+|------|------|-------|--------------|
+| URLhaus | `recent.csv` | URLs added in the past 30 days | URL (scheme and host lower-cased, trailing `/` dropped); host of those URLs (domain or IP) |
+| ThreatFox | `full.csv.zip` | every current indicator (abuse.ch expires them after 6 months) | IP (`ip:port` rows filed under the IP), domain, URL, hash |
+
+- **Store**: `data/feeds.db`, its own SQLite file (`feed_rows`, `feed_meta`), apart from the main database: large (about 150 MB for roughly 175 000 URLhaus and 190 000 ThreatFox rows, December 2026), rebuilt whole on each update, not worth a backup. One keyed table without a second index; each row's data is zlib-compressed JSON. Rows are stored in the shape of the query APIs' answers, so `calculate_urlhaus_score` / `calculate_threatfox_score` read them unchanged; a feed answer carries `via: "feed"` and `feed_date`.
+- **Update**: `shadowscope feeds update [urlhaus|threatfox] [--force]`, and a daemon thread in the dashboard server and the MCP server (`start_background_refresh`: first check after 5 s, then hourly, downloads only a copy older than `SHADOWSCOPE_FEED_TTL_HOURS`, default 24). A lock file keeps it to one update per feed across processes. The new rows replace the old in one transaction; a download that fails, or a file with no usable row (changed format, error page), leaves the previous copy in place. Downloads and archive members above 400 MB are refused; an archive must hold exactly one file.
+- **The download address is a secret.** The files are served at `https://<host>/v2/files/exports/<Auth-Key>/<file>`. The address is built in `feeds._fetch` only, sent without following redirects, and never written to a log, an exception message, a result or the store; a filter drops urllib3 debug records that hold the key while the download runs. A failure is reported as a reason (`HTTP 403`, `timeout`, `request failed (<ExceptionType>)`). A key with characters that do not belong in an address is refused before any request.
+- **Use**: a lookup never downloads. `modules/urlhaus.py` and `modules/threatfox.py` ask their query API first; when it does not answer (no Auth-Key, rate limit, timeout, error status, body that is not JSON) they read the feed. An API that answered "no results" is believed: it knows more than the dump. `shadowscope feeds status`, `/api/ui/sources` (`feeds`) and the MCP `list_sources` tool (`_feeds`) show what is present and how old.
+- **Switch**: `SHADOWSCOPE_FEEDS=auto` (default) / `manual` (only the command updates) / `off` (no update, lookups ignore the copy).
+- **The small lists** (Feodo, SSLBL, Tor exits, CISA KEV) keep their own files and their own 24 h refresh on a live lookup. `feeds.update_lists()` refreshes the ones that are missing or old, so `shadowscope feeds update` (no feed named) prepares everything a local check reads; `feeds status` lists them. The background thread refreshes the two feeds only.
+
+### Triage (`core/triage.py`)
+
+`shadowscope triage <file|->` and the MCP tool `triage(text)` answer "which of these matter" for a log, an alert or a report, from local data only.
+
+1. **Find and count** (`find`): the extractor decides what an indicator is (defanged forms included); CVE ids are added; each is counted as often as it occurs. More than 5 000 distinct indicators: the rest is counted, not checked.
+2. **Skip internal** (`internal_reason`): private, loopback, link-local, carrier-NAT, multicast and reserved addresses; `localhost` and names under `.local`, `.lan`, `.internal`, `.intranet`, `.corp`, `.home`, `.localdomain`, `.home.arpa`; URLs on such hosts.
+3. **Check locally** (`check_local`), reading only: your allowlist (stops there: `ignore`), your blocklist (100), Feodo, SSLBL, Tor exits and CISA KEV as they are on disk (never refreshed here), the URLhaus and ThreatFox feeds, then the cache (last stored score, opinion count, your verdict). Local hits go through the same scorers and weights as a live lookup (`calculate_final_risk`); the result is the higher of that and the stored score. A URL is never better than its host.
+4. **Decide**: your verdict first (`malicious` → block, `benign` / `false_positive` → ignore, `suspicious` → at least watch); else score ≥ 60 `block`, ≥ 20 `watch`; below that `ignore` only when a source vouched for it (tier Safe), otherwise `unknown`. Unknown is not a clean bill: nothing local has seen it.
+5. **Rank** (`rank`): score, then how often it was seen; allowlisted last.
+
+The result names local data that was missing or old (`local_data.gaps`, and in the one-line `summary`), so an empty answer from a machine with no feeds is not read as "clean". `--live` (CLI only) is the second step: the shown, not-allowlisted indicators go through `enrich_many`, their entries are replaced by the live result (`apply_live`) and the list is ranked again. The MCP tool never looks anything up; a client passes what it wants judged to `enrich_many`.
 
 ## LLM verdict
 
@@ -248,6 +291,7 @@ Optional natural-language layer on top of the structured enrichment. After `core
 * **Timeout**  — 30 s by default; tweakable via the `timeout` argument
 * **Prompt**   — built by `_build_prompt(result)` from the enrichment dict: IOC value, type, composite score + tier, then one line per source with score and 1–3 key facts (VirusTotal `5/93 malicious`, AbuseIPDB `confidence 95`, URLhaus `threat=malware_download`, etc.). Total stays under ~600 chars so small local models handle it without truncation.
 * **Fallback** — connection error, timeout, non-200, malformed JSON, or missing `response` field all return `None`. The CLI surfaces a dim "LLM summary unavailable" note; the REST API simply omits the `llm_summary` key. **ShadowScope never crashes because Ollama is offline.**
+* **Available?** — `llm.state()` asks the server for its model list (`GET {OLLAMA_BASE_URL}/api/tags`, 1 s timeout, answer kept for a minute) and returns `{available, server, model}`: `server` when one answers, `available` only when the configured model is installed on it. No indicator and no prompt is sent. `/api/ui/sources` carries it as `llm`, and the dashboard shows its **LLM verdict** checkbox only when `available` is true.
 * **Bulk**     — `/enrich/bulk` and `/extract` parallelise summarisation across results via `asyncio.gather(asyncio.to_thread(llm.summarize, r), ...)` since each call is independent network I/O.
 
 The feature is purely additive — disable it by omitting the flag/query param, and ShadowScope behaves exactly as before.
@@ -279,6 +323,9 @@ All secrets in `.env` (gitignored). Template: `ioc_tool/.env.example` (also ship
 | `RATELIMIT_<SOURCE>` / `RATELIMIT_<SOURCE>_DISABLE` | Per-source overrides for any bucket in `_DEFAULT_BUCKETS` (vt, otx, pdns, …). Format mirrors `RATELIMIT_WEBHOOK`. |
 | `SHADOWSCOPE_FAILOVER_DISABLE` | `1` disables the VT→OTX failover described above. |
 | `CACHE_TTL_HOURS` | Refetch threshold (default 24 h, float ok). |
+| `SHADOWSCOPE_FEEDS` | Offline feeds: `auto` (default; the server and the MCP server keep them fresh), `manual` (only `shadowscope feeds update`), `off` (ignored). |
+| `SHADOWSCOPE_FEED_TTL_HOURS` | Age after which a feed copy is downloaded again (default 24). |
+| `URLHAUS_FEED_FILE`, `THREATFOX_FEED_FILE` | Another export file name than `recent.csv` / `full.csv.zip` (plain file names only; `.zip` is unpacked). |
 | `URL_HOST_FLOOR` | `0` stops a URL lookup from also enriching the URL's host (default on: a URL never scores below its host). |
 | `RETENTION_DAYS` | Per-(ioc, source) row age cap before the in-process janitor prunes (default 90 d). |
 | `AUTO_PRUNE` | `0` disables the in-process janitor entirely. |
@@ -335,12 +382,14 @@ All secrets in `.env` (gitignored). Template: `ioc_tool/.env.example` (also ship
 | GET    | `/api/ui/usage` | Requests this install sent per source: today / 7 days / month, 429s, failures, locally held, and `quota` where known (`core/usage.py`). |
 | GET    | `/api/ui/backup` | Download a consistent copy of the local database (`core/backup.py`). No secrets: API keys live in `.env`. |
 | POST   | `/api/ui/restore[?dry_run=true]` | Raw body = a backup file (≤ 1 GB). `dry_run` only validates and reports counts; the real run needs `X-Confirm: restore` and saves the current database as `*.pre-restore-<time>.bak` first. 422 for anything that is not a healthy ShadowScope database. |
+| GET    | `/api/ui/cached?ioc=` | One stored indicator in the dashboard's record shape (the same as a row of `/api/ui/recent`), read from the local database only. 404 when it was never looked up or has no enrichment left; it never starts a lookup. Backs the deep link. |
+| GET    | `/api/ui/tabs` | `{watch, cases, lists}`: how many entries the optional tabs hold. Local reads only. The dashboard hides a tab while its count is 0. |
 | GET / POST / DELETE | `/api/ui/lists[/{id}]` | The user's block / allow lists (`core/userlists.py`). POST body `{list: block\|allow, pattern, note?}`; 422 on an unusable or too-wide pattern. UI records carry `listed`. |
 | GET    | `/api/ui/report?ioc=<v>&format=md\|html` | Shareable report on one cached IOC (`core/report.py`): `{format, filename, content}`. `html` is a self-contained page for Print → Save as PDF. Cache-only. |
 | GET    | `/api/ui/cases/{case}/report?format=md\|html` | Same for a case: summary table plus a section per member. |
 | POST   | `/api/ui/import/preview` | Body `{text}` (≤ 2 MB). Detects STIX / CSV / text and returns the indicators with any case, tags, note, verdict and a `cached` flag (`core/importer.py`). Writes nothing. |
 | POST   | `/api/ui/import/apply` | Body `{rows, case?}` (≤ 2000 rows, re-validated). Registers them un-enriched with their details; idempotent; never overwrites a verdict. No provider calls. |
-| GET    | `/api/ui/search?q=&type=&min_score=&max_score=&verdict=&case=&watched=&has_notes=&since_days=&min_change=&deep=&sort=&limit=&offset=` | Search everything stored locally (`core/search.py`). Words are ANDed; each row lists where it matched and carries `change`, the last recorded step of its score (snapshots of one score formula only; `null` with fewer than two). `min_change=N` keeps indicators that moved by N or more, up or down. Cache-only. Powers the Indicators tab. |
+| GET    | `/api/ui/search?q=&type=&min_score=&max_score=&verdict=&case=&watched=&has_notes=&since_days=&min_change=&deep=&sort=&limit=&offset=` | Search everything stored locally (`core/search.py`). Words are ANDed and match text as whole words (an indicator by any part; `word*` for a prefix); `deep=true` also scans the raw text of stored source answers (off by default); each row lists where it matched and carries `change`, the last recorded step of its score (snapshots of one score formula only; `null` with fewer than two). `min_change=N` keeps indicators that moved by N or more, up or down. Cache-only. Powers the Indicators tab. |
 | GET / POST / DELETE | `/api/ui/filters[/{name}]` | Saved searches for the Indicators tab (`saved_filters` table). |
 | GET    | `/api/ui/cases` | List every case in the workspace with member IOC values, count, derived severity (max member `last_score`), and earliest tag creation as `opened`. Backs the Cases tab. |
 | PATCH  | `/api/ui/iocs/{value}/case` | Body `{"case": "<name>" \| null}` — assign or detach. Refangs the path value. 404 when the IOC isn't in the cache (enrich first). An IOC can belong to at most one case at a time; reassigning replaces the prior tag row. |
@@ -400,6 +449,10 @@ The dashboard reads `?token=<v>` from `window.location.search` on load and injec
 **Tabs** — Enrich, Indicators, Watch, Cases, Lists, Diff, Cache. *Indicators* (`screens.jsx::IndicatorsView`) is the one table of everything stored locally; it replaced three tabs that each listed indicators their own way. It is the old Search tab (`/api/ui/search`, filters, saved filters, CSV export) plus the old Batch tab's paste / drop / STIX-CSV import panel (`AddIndicatorsPanel`, behind "+ ADD INDICATORS") plus what the Watch tab's history feed showed: a `change` column and a `|Δ| ≥ 20` filter, refreshed from the `/api/ui/events` stream whenever a score is recorded. *Watch* is the watchlist only.
 
 **Indicator page (Enrich tab)** — the first screen answers "what is it, how bad, why": a verdict line (score, tier, type, indicator, how many sources flag it and the strongest one, your own verdict if set), the notices that qualify it (class labels, degraded, not asked, score change, case), one context line (`enrichContextBits`: place / network / reverse DNS / open ports for an IP; registrar and age for a domain; file name, type and size for a hash; CVSS, EPSS and KEV for a CVE; plus a linked malware family), then the evidence table (one row per source, click to leave a source out of the score). Everything else is a collapsed section (`Fold`): analyst tools, score breakdown (radar), named threats, network and map, type detail, history, page screenshot, related indicators, AI summary. A section's body is mounted only while it is open, so a closed one costs no request (related indicators, timeline, score history and screenshots each fetch on mount). Open or closed is remembered per section in `localStorage` (`ss_fold_<id>`), not per indicator. `tests/test_dashboard_layout.py` pins the tab list and the order of the first screen.
+
+**Deep link** — `/ui#ioc=<value>` opens that indicator on the Enrich tab (`deepLinkIoc` and `openDeepLink` in `app.jsx`, read after the recent strip is seeded and again on `hashchange`). Everything after `#ioc=` is the value, percent-decoded, so a URL indicator needs no escaping beyond `#`; defanged values are fine. The page reads it with `GET /api/ui/cached`, which only reads the local database. An indicator that is not cached is put in the input bar with a notice and waits for the ENRICH button: a link can be opened by any program or web page, so it must not be able to send an indicator to a provider or spend quota. The value sits in the fragment, which the browser does not send to the server, so it stays out of the access log.
+
+**Optional tabs** — Watch, Cases and Lists matter only once something is in them. `GET /api/ui/tabs` returns `{watch, cases, lists}` counts (local reads); a tab whose count is 0 is left out of the strip and listed under "+ MORE" instead. The open tab is always shown and the shortcuts (`g w`, `g c`, `g l`) keep working. The counts are re-read on load, on every tab switch and after any write the page makes (`ssApi` fires `ss-tabs-changed`); if the read fails they count as unknown and every tab shows.
 
 **Recent strip** — the row of score pills at the top of the Enrich tab seeds from `/api/ui/recent` on mount (newest 8 cached IOCs), then prepends each new enrichment in front. A fresh workspace shows an empty-state prompt instead of demo data, so the strip always reflects real cache state. The "clear strip" button next to the count is **view-only**: it resets the React `results` array but leaves SQLite untouched. To delete cached enrichments use the Cache tab → `/api/cache/clear` (gated, requires a filter — by source / IOC / `all=true`).
 
